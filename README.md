@@ -302,6 +302,15 @@ curl "http://localhost:8000/companies/razorpay/jobs"
 
 ---
 
+## Companion Platform & UI
+
+**[JobFinder](https://github.com/bytebldr/jobfinder)** is the official companion job discovery platform and web UI powered by **JobScrap**. It provides a full-featured search interface, company explorer, and direct-apply job feed driven directly by this scraper engine.
+
+- **Repository**: [github.com/bytebldr/jobfinder](https://github.com/bytebldr/jobfinder)
+- **Integration**: Uses `jobscrap` as its core direct-to-company ingestion and incremental sync backend.
+
+---
+
 ## Verification
 
 Run the full unit and integration test suite:
