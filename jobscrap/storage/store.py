@@ -22,6 +22,7 @@ def _resolve_default_db() -> Path:
 
 
 DEFAULT_JOBS_DB = _resolve_default_db()
+VALID_ATS_SOURCES = ("greenhouse", "lever", "ashby", "smartrecruiters", "workday")
 
 
 class JobStore:
@@ -89,6 +90,13 @@ class JobStore:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_title ON jobs(title);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_first_seen ON jobs(first_seen_at);")
+
+            # Purge any legacy third-party aggregator rows (naukri, shine, indeed, instahyre, etc.)
+            placeholders = ",".join("?" for _ in VALID_ATS_SOURCES)
+            conn.execute(
+                f"DELETE FROM jobs WHERE LOWER(source) NOT IN ({placeholders})",
+                VALID_ATS_SOURCES,
+            )
 
     def sync_company_jobs(self, company_id: str, jobs: List[JobListing]) -> Tuple[List[JobListing], int]:
         """
@@ -186,8 +194,9 @@ class JobStore:
         offset: int = 0,
     ) -> List[Dict[str, Any]]:
         """Query persisted jobs with parameterized SQL filters."""
-        clauses = ["status = ?"]
-        params: List[Any] = [status]
+        placeholders = ",".join("?" for _ in VALID_ATS_SOURCES)
+        clauses = ["status = ?", f"LOWER(source) IN ({placeholders})"]
+        params: List[Any] = [status, *VALID_ATS_SOURCES]
 
         if job_filter:
             if job_filter.keywords:

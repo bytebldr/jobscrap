@@ -178,6 +178,24 @@ class TestSyncAndFilters(unittest.TestCase):
             new2 = jobscrap.sync_new_jobs(query="Engineer", company="Sarvam AI", db_path=db_path, limit=5)
             self.assertEqual(len(new2), 0)
 
+    def test_job_store_purges_legacy_aggregator_rows(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "legacy.db"
+            store = JobStore(db_path=db_path)
+            with store._connect() as conn:
+                conn.execute(
+                    """INSERT INTO jobs (id, source, source_type, company, title, location, url, first_seen_at, last_seen_at, scraped_at, status)
+                       VALUES ('legacy_1', 'naukri', 'ats', 'OldCo', 'Dev', 'Bengaluru', 'https://www.naukri.com/job-1', '2026-01-01', '2026-01-01', '2026-01-01', 'live')"""
+                )
+                conn.execute(
+                    """INSERT INTO jobs (id, source, source_type, company, title, location, url, first_seen_at, last_seen_at, scraped_at, status)
+                       VALUES ('legacy_2', 'shine', 'ats', 'OldCo', 'Dev', 'Mumbai', 'https://www.shine.com/job-2', '2026-01-01', '2026-01-01', '2026-01-01', 'live')"""
+                )
+
+            # Re-initializing store purges legacy aggregator rows automatically
+            clean_store = JobStore(db_path=db_path)
+            self.assertEqual(clean_store.query_jobs(), [])
+
 
 if __name__ == "__main__":
     unittest.main()
