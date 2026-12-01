@@ -79,3 +79,104 @@ class JobListing:
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict(), default=str)
+
+
+@dataclass
+class JobFilter:
+    """Unified filter specification for company pre-selection and job matching."""
+
+    # Company-level pre-filters (applied before making HTTP requests)
+    companies: Optional[List[str]] = None
+    industry: Optional[str] = None
+    tier: Optional[int] = None
+    ats_type: Optional[str] = None
+    company_tags: Optional[List[str]] = None
+
+    # Job-level post-filters
+    keywords: Optional[List[str]] = None
+    exclude_keywords: Optional[List[str]] = None
+    locations: Optional[List[str]] = None
+    is_remote: Optional[bool] = None
+    job_type: Optional[str] = None           # 'fulltime', 'internship', 'contract'
+    experience_level: Optional[str] = None   # 'fresher', 'mid', 'senior', 'lead'
+    min_salary_inr: Optional[int] = None
+    posted_after: Optional[str] = None       # ISO date string 'YYYY-MM-DD'
+    only_new: bool = False                   # Only return jobs unseen in previous syncs
+
+    def matches_company(self, company: CompanyProfile) -> bool:
+        if self.industry and self.industry.lower() not in company.industry.lower():
+            return False
+        if self.tier is not None and company.tier != self.tier:
+            return False
+        if self.ats_type and company.ats_type.lower() != self.ats_type.lower():
+            return False
+        if self.company_tags:
+            comp_tags = {t.lower() for t in company.tags}
+            if not any(t.lower() in comp_tags for t in self.company_tags):
+                return False
+        return True
+
+    def matches_job(self, job: JobListing) -> bool:
+        title_l = job.title.lower()
+        dept_l = (job.department or "").lower()
+        desc_l = (job.description or "").lower()
+        searchable = f"{title_l} {dept_l}"
+
+        if self.keywords:
+            if not any(kw.strip().lower() in searchable or kw.strip().lower() in desc_l for kw in self.keywords if kw.strip()):
+                return False
+
+        if self.exclude_keywords:
+            if any(ex.strip().lower() in title_l for ex in self.exclude_keywords if ex.strip()):
+                return False
+
+        if self.locations:
+            loc_l = job.location.lower()
+            if not any(loc.strip().lower() in loc_l for loc in self.locations if loc.strip()):
+                return False
+
+        if self.is_remote is not None and job.is_remote != self.is_remote:
+            return False
+
+        if self.job_type and job.job_type.lower() != self.job_type.lower():
+            return False
+
+        if self.experience_level and job.experience_level.lower() != self.experience_level.lower():
+            return False
+
+        if self.min_salary_inr is not None:
+            salary_val = job.max_salary_inr or job.min_salary_inr
+            if salary_val is None or salary_val < self.min_salary_inr:
+                return False
+
+        if self.posted_after and job.posted_date:
+            if job.posted_date[:10] < self.posted_after[:10]:
+                return False
+
+        return True
+
+
+@dataclass
+class SyncResult:
+    """Summary of an incremental multi-company job sync run."""
+
+    companies_scanned: int
+    companies_failed: int
+    total_fetched: int
+    total_matched: int
+    new_jobs: List[JobListing]
+    all_matched_jobs: List[JobListing]
+    closed_count: int = 0
+    errors: Dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "companies_scanned": self.companies_scanned,
+            "companies_failed": self.companies_failed,
+            "total_fetched": self.total_fetched,
+            "total_matched": self.total_matched,
+            "new_jobs_count": len(self.new_jobs),
+            "closed_count": self.closed_count,
+            "new_jobs": [j.to_dict() for j in self.new_jobs],
+            "errors": self.errors,
+        }

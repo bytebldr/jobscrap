@@ -1,8 +1,12 @@
-"""SmartRecruiters Public Postings Direct Career Engine."""
+"""SmartRecruiters Public Postings Direct Career Engine with Pagination."""
 
 from typing import Any, Dict, List
 from jobscrap.core.models import CompanyProfile, JobListing
 from jobscrap.engines.base import BaseCareerEngine
+
+MAX_PAGES = 5
+PAGE_SIZE = 100
+
 
 class SmartRecruitersEngine(BaseCareerEngine):
     name = "smartrecruiters"
@@ -10,7 +14,7 @@ class SmartRecruitersEngine(BaseCareerEngine):
     def _parse_job(self, item: Dict[str, Any], company: CompanyProfile) -> JobListing:
         job_id = str(item.get("id"))
         title = item.get("name", "Untitled Opening").strip()
-        
+
         loc_data = item.get("location") or {}
         city = loc_data.get("city") or ""
         country = loc_data.get("country") or "India"
@@ -35,21 +39,45 @@ class SmartRecruitersEngine(BaseCareerEngine):
             job_type="internship" if "intern" in emp_type.lower() else "fulltime",
             department=dept,
             posted_date=str(item.get("releasedDate") or "")[:10] or None,
-            raw_metadata={"smartrecruiters_id": job_id}
+            raw_metadata={"smartrecruiters_id": job_id},
         )
 
     def fetch_jobs(self, company: CompanyProfile) -> List[JobListing]:
         token = company.ats_identifier or company.id
-        url = f"https://api.smartrecruiters.com/v1/companies/{token}/postings?limit=100"
-        resp = self.session.get_sync(url)
-        data = resp.json()
-        postings = data.get("content", [])
-        return [self._parse_job(p, company) for p in postings]
+        all_jobs: List[JobListing] = []
+        offset = 0
+
+        for _ in range(MAX_PAGES):
+            url = f"https://api.smartrecruiters.com/v1/companies/{token}/postings?limit={PAGE_SIZE}&offset={offset}"
+            resp = self.session.get_sync(url)
+            data = resp.json()
+            postings = data.get("content", [])
+            if not postings:
+                break
+            all_jobs.extend(self._parse_job(p, company) for p in postings)
+            total_found = int(data.get("totalFound") or len(postings))
+            offset += len(postings)
+            if offset >= total_found or len(postings) < PAGE_SIZE:
+                break
+
+        return all_jobs
 
     async def fetch_jobs_async(self, company: CompanyProfile) -> List[JobListing]:
         token = company.ats_identifier or company.id
-        url = f"https://api.smartrecruiters.com/v1/companies/{token}/postings?limit=100"
-        resp = await self.session.get_async(url)
-        data = resp.json()
-        postings = data.get("content", [])
-        return [self._parse_job(p, company) for p in postings]
+        all_jobs: List[JobListing] = []
+        offset = 0
+
+        for _ in range(MAX_PAGES):
+            url = f"https://api.smartrecruiters.com/v1/companies/{token}/postings?limit={PAGE_SIZE}&offset={offset}"
+            resp = await self.session.get_async(url)
+            data = resp.json()
+            postings = data.get("content", [])
+            if not postings:
+                break
+            all_jobs.extend(self._parse_job(p, company) for p in postings)
+            total_found = int(data.get("totalFound") or len(postings))
+            offset += len(postings)
+            if offset >= total_found or len(postings) < PAGE_SIZE:
+                break
+
+        return all_jobs

@@ -2,23 +2,33 @@
 
 import asyncio
 import logging
-from typing import List, Optional
+from typing import Dict, List, Optional, Union
+
 from jobscrap.catalog.registry import CompanyCatalog
 from jobscrap.core.config import JobScrapConfig
-from jobscrap.core.models import CompanyProfile, JobListing
+from jobscrap.core.models import CompanyProfile, JobFilter, JobListing, SyncResult
+from jobscrap.core.session import HttpSession
 from jobscrap.discovery.resolver import CompanyResolver
-from jobscrap.engines import get_engine
+from jobscrap.engines import get_engine, is_supported
 from jobscrap.pipeline.dedup import deduplicate_jobs
+from jobscrap.storage.store import JobStore
 
 logger = logging.getLogger("jobscrap")
 
-class JobScraper:
-    """The unified direct company career scraper interface."""
 
-    def __init__(self, config: Optional[JobScrapConfig] = None, catalog: Optional[CompanyCatalog] = None):
+class JobScraper:
+    """The unified direct company career scraper and incremental sync interface."""
+
+    def __init__(
+        self,
+        config: Optional[JobScrapConfig] = None,
+        catalog: Optional[CompanyCatalog] = None,
+        store: Optional[JobStore] = None,
+    ):
         self.config = config or JobScrapConfig()
         self.catalog = catalog or CompanyCatalog()
         self.resolver = CompanyResolver(catalog=self.catalog, config=self.config)
+        self.store = store or JobStore()
 
     def get_company_jobs(self, target: str) -> List[JobListing]:
         """Fetch all live jobs directly from a company's official career portal."""
@@ -32,77 +42,245 @@ class JobScraper:
         engine = get_engine(profile.ats_type, config=self.config)
         return await engine.fetch_jobs_async(profile)
 
+    def _select_target_companies(self, job_filter: Optional[JobFilter]) -> List[CompanyProfile]:
+        """Resolve and pre-filter target companies with supported ATS engines."""
+        if job_filter and job_filter.companies:
+            candidates: List[CompanyProfile] = []
+            for c in job_filter.companies:
+                try:
+                    candidates.append(self.resolver.resolve(c))
+                except Exception as e:
+                    logger.warning(f"Could not resolve target company '{c}': {e}")
+        else:
+            candidates = self.catalog.all()
+
+        targets: List[CompanyProfile] = []
+        for comp in candidates:
+            if not is_supported(comp.ats_type):
+                continue
+            if job_filter and not job_filter.matches_company(comp):
+                continue
+            targets.append(comp)
+        return targets
+
+    async def sync_jobs_async(
+        self,
+        job_filter: Optional[JobFilter] = None,
+        concurrency: int = 16,
+        persist: bool = True,
+        limit: Optional[int] = None,
+    ) -> SyncResult:
+        """
+        Sweep matching companies in parallel, filter openings, persist state to JobStore,
+        and identify newly opened vs closed jobs.
+        """
+        flt = job_filter or JobFilter()
+        targets = self._select_target_companies(flt)
+        sem = asyncio.Semaphore(concurrency)
+
+        total_fetched = 0
+        companies_failed = 0
+        closed_total = 0
+        all_matched: List[JobListing] = []
+        all_new: List[JobListing] = []
+        errors: Dict[str, str] = {}
+
+        async with HttpSession(self.config) as pooled_session:
+            async def process_company(comp: CompanyProfile):
+                async with sem:
+                    engine = get_engine(comp.ats_type, config=self.config, session=pooled_session)
+                    jobs = await engine.fetch_jobs_async(comp)
+                    return comp, jobs
+
+            tasks = [process_company(comp) for comp in targets]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+
+            for idx, res in enumerate(results):
+                comp = targets[idx]
+                if isinstance(res, Exception):
+                    companies_failed += 1
+                    errors[comp.id] = str(res)
+                    logger.debug(f"Sync failed for {comp.name}: {res}")
+                    continue
+
+                _, jobs = res
+                total_fetched += len(jobs)
+
+                if persist:
+                    new_for_comp, closed_cnt = self.store.sync_company_jobs(comp.id, jobs)
+                    closed_total += closed_cnt
+                    new_ids = {j.id for j in new_for_comp}
+                else:
+                    new_ids = {j.id for j in jobs}
+
+                for j in jobs:
+                    if flt.matches_job(j):
+                        all_matched.append(j)
+                        if j.id in new_ids:
+                            all_new.append(j)
+
+        deduped_matched = deduplicate_jobs(all_matched)
+        deduped_new = deduplicate_jobs(all_new)
+
+        if limit is not None:
+            deduped_matched = deduped_matched[:limit]
+            deduped_new = deduped_new[:limit]
+
+        return SyncResult(
+            companies_scanned=len(targets),
+            companies_failed=companies_failed,
+            total_fetched=total_fetched,
+            total_matched=len(deduped_matched),
+            new_jobs=deduped_new,
+            all_matched_jobs=deduped_matched,
+            closed_count=closed_total,
+            errors=errors,
+        )
+
+    def sync_jobs(
+        self,
+        job_filter: Optional[JobFilter] = None,
+        concurrency: int = 16,
+        persist: bool = True,
+        limit: Optional[int] = None,
+    ) -> SyncResult:
+        """Synchronous wrapper for sync_jobs_async."""
+        return asyncio.run(
+            self.sync_jobs_async(
+                job_filter=job_filter,
+                concurrency=concurrency,
+                persist=persist,
+                limit=limit,
+            )
+        )
+
     async def search_companies_async(
         self,
-        query: str,
+        query: str = "",
         locations: Optional[List[str]] = None,
         companies: Optional[List[str]] = None,
         limit: int = 50,
-        concurrency: int = 8,
+        concurrency: int = 16,
+        job_filter: Optional[JobFilter] = None,
     ) -> List[JobListing]:
         """
         Search for matching job titles/roles directly across multiple company career portals in parallel.
         """
-        targets: List[CompanyProfile] = []
-        if companies:
-            for c in companies:
-                try:
-                    targets.append(self.resolver.resolve(c))
-                except Exception as e:
-                    logger.warning(f"Could not resolve target company '{c}': {e}")
-        else:
-            targets = self.catalog.all()
-
-        sem = asyncio.Semaphore(concurrency)
-        all_matches: List[JobListing] = []
-
-        q_lower = query.strip().lower()
-        loc_lowers = [l.strip().lower() for l in locations] if locations else []
-
-        async def fetch_and_filter(comp: CompanyProfile) -> List[JobListing]:
-            async with sem:
-                try:
-                    engine = get_engine(comp.ats_type, config=self.config)
-                    jobs = await engine.fetch_jobs_async(comp)
-                    matched = []
-                    for j in jobs:
-                        # Match title or department
-                        title_match = q_lower in j.title.lower() or (j.department and q_lower in j.department.lower())
-                        if not title_match:
-                            continue
-                        
-                        # Match location if specified
-                        if loc_lowers:
-                            j_loc = j.location.lower()
-                            if not any(l in j_loc for l in loc_lowers):
-                                continue
-
-                        matched.append(j)
-                    return matched
-                except Exception as err:
-                    logger.debug(f"Failed fetching {comp.name}: {err}")
-                    return []
-
-        tasks = [fetch_and_filter(comp) for comp in targets]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-
-        for res in results:
-            if isinstance(res, list):
-                all_matches.extend(res)
-
-        deduped = deduplicate_jobs(all_matches)
-        return deduped[:limit]
+        flt = job_filter or JobFilter(
+            keywords=[query] if query and query.strip() else None,
+            locations=locations,
+            companies=companies,
+        )
+        result = await self.sync_jobs_async(
+            job_filter=flt,
+            concurrency=concurrency,
+            persist=False,
+            limit=limit,
+        )
+        return result.all_matched_jobs
 
     def search_companies(
         self,
-        query: str,
+        query: str = "",
         locations: Optional[List[str]] = None,
         companies: Optional[List[str]] = None,
         limit: int = 50,
+        job_filter: Optional[JobFilter] = None,
     ) -> List[JobListing]:
         """Synchronous wrapper for search_companies_async."""
         return asyncio.run(
             self.search_companies_async(
-                query=query, locations=locations, companies=companies, limit=limit
+                query=query,
+                locations=locations,
+                companies=companies,
+                limit=limit,
+                job_filter=job_filter,
+            )
+        )
+
+    @staticmethod
+    def _to_list(val: Optional[Union[str, List[str]]]) -> Optional[List[str]]:
+        if val is None:
+            return None
+        if isinstance(val, str):
+            items = [x.strip() for x in val.split(",") if x.strip()]
+            return items or None
+        return [x.strip() for x in val if x and x.strip()] or None
+
+    async def find_async(
+        self,
+        query: Optional[Union[str, List[str]]] = None,
+        *,
+        exclude: Optional[Union[str, List[str]]] = None,
+        location: Optional[Union[str, List[str]]] = None,
+        company: Optional[Union[str, List[str]]] = None,
+        industry: Optional[str] = None,
+        tier: Optional[int] = None,
+        ats: Optional[str] = None,
+        remote: Optional[bool] = None,
+        job_type: Optional[str] = None,
+        min_salary_inr: Optional[int] = None,
+        only_new: bool = False,
+        persist: bool = False,
+        limit: int = 50,
+        concurrency: int = 16,
+    ) -> List[JobListing]:
+        """Simplified flat-argument async job search/sync for embedding in other apps."""
+        flt = JobFilter(
+            companies=self._to_list(company),
+            industry=industry,
+            tier=tier,
+            ats_type=ats,
+            keywords=self._to_list(query),
+            exclude_keywords=self._to_list(exclude),
+            locations=self._to_list(location),
+            is_remote=remote,
+            job_type=job_type,
+            min_salary_inr=min_salary_inr,
+            only_new=only_new,
+        )
+        res = await self.sync_jobs_async(
+            job_filter=flt,
+            concurrency=concurrency,
+            persist=persist or only_new,
+            limit=limit,
+        )
+        return res.new_jobs if only_new else res.all_matched_jobs
+
+    def find(
+        self,
+        query: Optional[Union[str, List[str]]] = None,
+        *,
+        exclude: Optional[Union[str, List[str]]] = None,
+        location: Optional[Union[str, List[str]]] = None,
+        company: Optional[Union[str, List[str]]] = None,
+        industry: Optional[str] = None,
+        tier: Optional[int] = None,
+        ats: Optional[str] = None,
+        remote: Optional[bool] = None,
+        job_type: Optional[str] = None,
+        min_salary_inr: Optional[int] = None,
+        only_new: bool = False,
+        persist: bool = False,
+        limit: int = 50,
+        concurrency: int = 16,
+    ) -> List[JobListing]:
+        """Simplified synchronous job search/sync for embedding in other apps."""
+        return asyncio.run(
+            self.find_async(
+                query=query,
+                exclude=exclude,
+                location=location,
+                company=company,
+                industry=industry,
+                tier=tier,
+                ats=ats,
+                remote=remote,
+                job_type=job_type,
+                min_salary_inr=min_salary_inr,
+                only_new=only_new,
+                persist=persist,
+                limit=limit,
+                concurrency=concurrency,
             )
         )

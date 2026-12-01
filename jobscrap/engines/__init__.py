@@ -16,6 +16,11 @@ ENGINES: Dict[str, Type[BaseCareerEngine]] = {
     "workday": WorkdayEngine,
 }
 
+def is_supported(engine_name: str) -> bool:
+    """Return True if the ATS engine has a native implementation."""
+    return bool(engine_name) and engine_name.lower().strip() in ENGINES
+
+
 def get_engine(engine_name: str, **kwargs) -> BaseCareerEngine:
     """Retrieve an initialized career engine by its ATS identifier."""
     key = engine_name.lower().strip()
@@ -31,5 +36,6 @@ __all__ = [
     "SmartRecruitersEngine",
     "WorkdayEngine",
     "ENGINES",
+    "is_supported",
     "get_engine",
 ]

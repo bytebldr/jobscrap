@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List
 from jobscrap.core.models import CompanyProfile, JobListing
 from jobscrap.engines.base import BaseCareerEngine
+from jobscrap.pipeline.salary import parse_salary
 
 class LeverEngine(BaseCareerEngine):
     name = "lever"
@@ -20,6 +21,9 @@ class LeverEngine(BaseCareerEngine):
         is_remote = "remote" in location.lower() or "remote" in title.lower() or cats.get("workplaceType") == "remote"
 
         desc = item.get("descriptionPlain") or ""
+        salary = parse_salary(desc) if desc else None
+        if salary and not salary.min_inr and not salary.max_inr:
+            salary = None
         
         posted_date = None
         if item.get("createdAt"):
@@ -41,6 +45,7 @@ class LeverEngine(BaseCareerEngine):
             description=desc[:3000],
             is_remote=is_remote,
             job_type="internship" if "intern" in commitment.lower() else "fulltime",
+            salary=salary,
             department=department,
             posted_date=posted_date,
             raw_metadata={"lever_id": job_id, "categories": cats}

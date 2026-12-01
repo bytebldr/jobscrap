@@ -1,10 +1,16 @@
-"""Workday Career Experience (CX) Direct Career Engine."""
+"""Workday Career Experience (CX) Direct Career Engine with Pagination."""
 
+import logging
 import re
 from typing import Any, Dict, List
-from curl_cffi.requests import AsyncSession, Session
 from jobscrap.core.models import CompanyProfile, JobListing
 from jobscrap.engines.base import BaseCareerEngine
+
+logger = logging.getLogger("jobscrap.engines.workday")
+
+PAGE_SIZE = 20
+MAX_PAGES = 10
+
 
 class WorkdayEngine(BaseCareerEngine):
     name = "workday"
@@ -15,8 +21,11 @@ class WorkdayEngine(BaseCareerEngine):
         title = item.get("title", "Untitled Opening").strip()
         location = item.get("locationsText") or "India"
         is_remote = "remote" in location.lower() or "remote" in title.lower()
-        
+
         url = f"{base_url}/en-US/{site_name}{path}" if path.startswith("/") else f"{base_url}/{path}"
+
+        title_l = title.lower()
+        job_type = "internship" if "intern" in title_l else ("contract" if "contract" in title_l else "fulltime")
 
         return JobListing(
             id=f"wd_{company.id}_{job_id}",
@@ -27,8 +36,8 @@ class WorkdayEngine(BaseCareerEngine):
             location=location,
             url=url,
             is_remote=is_remote,
-            job_type="fulltime",
-            raw_metadata={"workday_path": path, "bullet_fields": item.get("bulletFields", [])}
+            job_type=job_type,
+            raw_metadata={"workday_path": path, "bullet_fields": item.get("bulletFields", [])},
         )
 
     def _get_endpoint(self, company: CompanyProfile):
@@ -37,7 +46,6 @@ class WorkdayEngine(BaseCareerEngine):
             parts = endpoint.split("/wday/cxs/")
             base = parts[0]
             rest = parts[1].split("/")
-            tenant = rest[0]
             site = rest[1] if len(rest) > 1 else "Careers"
             return endpoint, base, site
         tenant = company.ats_identifier or company.id
@@ -48,26 +56,50 @@ class WorkdayEngine(BaseCareerEngine):
 
     def fetch_jobs(self, company: CompanyProfile) -> List[JobListing]:
         endpoint, base, site = self._get_endpoint(company)
-        payload = {"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": ""}
-        try:
-            with Session(headers={"Content-Type": "application/json", "User-Agent": self.config.user_agent}) as s:
-                resp = s.post(endpoint, json=payload, timeout=self.config.timeout_seconds)
-                resp.raise_for_status()
+        all_jobs: List[JobListing] = []
+        offset = 0
+        headers = {"Content-Type": "application/json"}
+
+        for _ in range(MAX_PAGES):
+            payload = {"appliedFacets": {}, "limit": PAGE_SIZE, "offset": offset, "searchText": ""}
+            try:
+                resp = self.session.post_sync(endpoint, headers=headers, json=payload)
                 data = resp.json()
                 postings = data.get("jobPostings", [])
-                return [self._parse_job(p, company, base, site) for p in postings]
-        except Exception:
-            return []
+                if not postings:
+                    break
+                all_jobs.extend(self._parse_job(p, company, base, site) for p in postings)
+                total = int(data.get("total") or len(postings))
+                offset += len(postings)
+                if offset >= total or len(postings) < PAGE_SIZE:
+                    break
+            except Exception as err:
+                logger.warning(f"Workday fetch failed for {company.name} at offset={offset}: {err}")
+                break
+
+        return all_jobs
 
     async def fetch_jobs_async(self, company: CompanyProfile) -> List[JobListing]:
         endpoint, base, site = self._get_endpoint(company)
-        payload = {"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": ""}
-        try:
-            async with AsyncSession(headers={"Content-Type": "application/json", "User-Agent": self.config.user_agent}) as s:
-                resp = await s.post(endpoint, json=payload, timeout=self.config.timeout_seconds)
-                resp.raise_for_status()
+        all_jobs: List[JobListing] = []
+        offset = 0
+        headers = {"Content-Type": "application/json"}
+
+        for _ in range(MAX_PAGES):
+            payload = {"appliedFacets": {}, "limit": PAGE_SIZE, "offset": offset, "searchText": ""}
+            try:
+                resp = await self.session.post_async(endpoint, headers=headers, json=payload)
                 data = resp.json()
                 postings = data.get("jobPostings", [])
-                return [self._parse_job(p, company, base, site) for p in postings]
-        except Exception:
-            return []
+                if not postings:
+                    break
+                all_jobs.extend(self._parse_job(p, company, base, site) for p in postings)
+                total = int(data.get("total") or len(postings))
+                offset += len(postings)
+                if offset >= total or len(postings) < PAGE_SIZE:
+                    break
+            except Exception as err:
+                logger.warning(f"Async Workday fetch failed for {company.name} at offset={offset}: {err}")
+                break
+
+        return all_jobs

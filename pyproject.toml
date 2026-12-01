@@ -7,7 +7,7 @@ name = "jobscrap"
 version = "0.5.0a1"
 description = "Autonomous Direct Company Career & ATS Job Scraper Library"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [
     { name = "bytebldr" }
@@ -29,3 +29,7 @@ jobscrap = "jobscrap.cli.main:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["jobscrap*"]
+
+[tool.setuptools.package-data]
+"jobscrap" = ["py.typed"]
+"jobscrap.catalog" = ["companies.json", "companies.db", "data/*.json"]

@@ -5,6 +5,7 @@ import re
 from typing import Any, Dict, List
 from jobscrap.core.models import CompanyProfile, JobListing
 from jobscrap.engines.base import BaseCareerEngine
+from jobscrap.pipeline.salary import parse_salary
 
 class GreenhouseEngine(BaseCareerEngine):
     name = "greenhouse"
@@ -26,6 +27,12 @@ class GreenhouseEngine(BaseCareerEngine):
 
         departments = item.get("departments") or []
         dept_name = departments[0].get("name") if departments and isinstance(departments[0], dict) else None
+        salary = parse_salary(clean_desc) if clean_desc else None
+        if salary and not salary.min_inr and not salary.max_inr:
+            salary = None
+
+        title_l = title.lower()
+        job_type = "internship" if "intern" in title_l else ("contract" if "contract" in title_l else "fulltime")
 
         return JobListing(
             id=f"gh_{company.id}_{job_id}",
@@ -37,6 +44,8 @@ class GreenhouseEngine(BaseCareerEngine):
             url=url,
             description=clean_desc[:3000],
             is_remote=is_remote,
+            job_type=job_type,
+            salary=salary,
             department=dept_name,
             posted_date=item.get("updated_at", "")[:10] or None,
             raw_metadata={"greenhouse_id": job_id, "internal_code": item.get("internal_job_id")}

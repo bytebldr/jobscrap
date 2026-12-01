@@ -2,15 +2,15 @@
 
 import csv
 import io
-from typing import List, Optional
-from fastapi import FastAPI, HTTPException, Query
+from typing import Optional
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
 from jobscrap.catalog.registry import CompanyCatalog
-from jobscrap.core.config import JobScrapConfig
-from jobscrap.core.models import CompanyProfile, JobListing
+from jobscrap.core.models import JobFilter
 from jobscrap.scraper import JobScraper
+from jobscrap.storage.store import JobStore
 
 app = FastAPI(
     title="JobScrap Direct Career API",
@@ -18,7 +18,6 @@ app = FastAPI(
     version="0.5.0",
 )
 
-# CORS configuration
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -28,11 +27,19 @@ app.add_middleware(
 )
 
 catalog = CompanyCatalog()
-scraper = JobScraper(catalog=catalog)
+store = JobStore()
+scraper = JobScraper(catalog=catalog, store=store)
+
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "version": "0.5.0", "catalog_size": len(catalog)}
+    return {
+        "status": "ok",
+        "version": "0.5.0",
+        "catalog_size": len(catalog),
+        "stored_jobs": store.stats(),
+    }
+
 
 @app.get("/stats")
 def get_stats():
@@ -46,7 +53,9 @@ def get_stats():
         "total_companies": len(companies),
         "ats_engines": by_ats,
         "industries": by_industry,
+        "jobs": store.stats(),
     }
+
 
 @app.get("/companies")
 def search_companies(
@@ -57,16 +66,12 @@ def search_companies(
 ):
     """Search cataloged company profiles with SQLite FTS5 BM25 search."""
     if query:
-        results = catalog.search(query=query, limit=limit)
+        results = catalog.search_fts(query=query, limit=limit, industry=industry, ats_type=ats_type)
     else:
-        results = catalog.all()
+        results = catalog.search(industry=industry, ats_type=ats_type)[:limit]
 
-    if industry:
-        results = [c for c in results if c.industry.lower() == industry.lower()]
-    if ats_type:
-        results = [c for c in results if c.ats_type.lower() == ats_type.lower()]
+    return {"count": len(results), "companies": [c.to_dict() for c in results]}
 
-    return {"count": len(results), "companies": [c.to_dict() for c in results[:limit]]}
 
 @app.get("/companies/{target}/jobs")
 async def get_company_jobs(target: str):
@@ -81,27 +86,62 @@ async def get_company_jobs(target: str):
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Failed to fetch jobs for '{target}': {str(e)}")
 
+
 @app.get("/search")
 async def search_jobs(
-    query: str = Query(..., description="Job title, skill, or role query"),
+    query: Optional[str] = Query(None, description="Comma-separated role/skill keywords"),
+    exclude: Optional[str] = Query(None, description="Comma-separated title keywords to exclude"),
     location: Optional[str] = None,
     company: Optional[str] = None,
+    industry: Optional[str] = None,
+    ats_type: Optional[str] = None,
+    remote: Optional[bool] = None,
+    job_type: Optional[str] = None,
+    live: bool = Query(False, description="Set true to sweep live ATS endpoints instead of synced DB"),
     limit: int = Query(25, ge=1, le=100),
 ):
-    """Search for matching jobs directly across company career portals."""
-    locations = [location] if location else None
-    companies = [company] if company else None
-    jobs = await scraper.search_companies_async(
-        query=query,
-        locations=locations,
-        companies=companies,
-        limit=limit,
+    """Search for matching jobs in the synced store (instant) or live across company portals."""
+    flt = JobFilter(
+        keywords=[k.strip() for k in query.split(",") if k.strip()] if query else None,
+        exclude_keywords=[e.strip() for e in exclude.split(",") if e.strip()] if exclude else None,
+        locations=[l.strip() for l in location.split(",") if l.strip()] if location else None,
+        companies=[c.strip() for c in company.split(",") if c.strip()] if company else None,
+        industry=industry,
+        ats_type=ats_type,
+        is_remote=remote,
+        job_type=job_type,
     )
-    return {
-        "query": query,
-        "count": len(jobs),
-        "jobs": [j.to_dict() for j in jobs],
-    }
+
+    if live:
+        jobs = await scraper.search_companies_async(job_filter=flt, limit=limit)
+        return {"query": query, "mode": "live", "count": len(jobs), "jobs": [j.to_dict() for j in jobs]}
+
+    rows = store.query_jobs(job_filter=flt, status="live", limit=limit)
+    return {"query": query, "mode": "synced_db", "count": len(rows), "jobs": rows}
+
+
+@app.post("/sync")
+def trigger_sync(
+    background_tasks: BackgroundTasks,
+    query: Optional[str] = None,
+    location: Optional[str] = None,
+    industry: Optional[str] = None,
+    ats_type: Optional[str] = None,
+    tier: Optional[int] = None,
+    company: Optional[str] = None,
+):
+    """Queue an incremental sync across matching companies to discover new openings."""
+    flt = JobFilter(
+        keywords=[k.strip() for k in query.split(",") if k.strip()] if query else None,
+        locations=[l.strip() for l in location.split(",") if l.strip()] if location else None,
+        companies=[c.strip() for c in company.split(",") if c.strip()] if company else None,
+        industry=industry,
+        ats_type=ats_type,
+        tier=tier,
+    )
+    background_tasks.add_task(scraper.sync_jobs, job_filter=flt, persist=True)
+    return {"status": "queued", "message": "Incremental company job sync queued."}
+
 
 @app.get("/export")
 def export_companies(format: str = Query("json", pattern="^(json|csv)$")):
@@ -119,6 +159,7 @@ def export_companies(format: str = Query("json", pattern="^(json|csv)$")):
             headers={"Content-Disposition": "attachment; filename=companies.csv"},
         )
     return JSONResponse(content=companies)
+
 
 if __name__ == "__main__":
     import uvicorn
