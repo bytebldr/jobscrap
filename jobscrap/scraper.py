@@ -142,32 +142,33 @@ class JobScraper:
             async def process_company(comp: CompanyProfile):
                 async with sem:
                     engine = get_engine(comp.ats_type, config=self.config, session=pooled_session)
-                    jobs = await engine.fetch_jobs_async(comp)
+                    jobs = await asyncio.wait_for(engine.fetch_jobs_async(comp), timeout=30.0)
                     return comp, jobs
 
-            tasks = [process_company(comp) for comp in targets]
-            results = await asyncio.gather(*tasks, return_exceptions=True)
+            tasks = [asyncio.create_task(process_company(comp)) for comp in targets]
+            task_to_comp = {t: comp for t, comp in zip(tasks, targets)}
 
-            for idx, res in enumerate(results):
-                comp = targets[idx]
-                if isinstance(res, Exception):
+            for fut in asyncio.as_completed(tasks):
+                comp = task_to_comp.get(fut)
+                try:
+                    comp, jobs = await fut
+                except Exception as res:
                     companies_failed += 1
                     err_str = str(res)
-                    errors[comp.id] = err_str
-                    logger.debug(f"Sync failed for {comp.name}: {err_str}")
-                    if persist:
-                        await asyncio.to_thread(self.store.update_sync_state, comp.id, failed=True, error=err_str)
-                    # Self-heal ATS migrations on 404/410
-                    if comp.domain and ("HTTP 404" in err_str or "HTTP 410" in err_str):
-                        try:
-                            re_prof = await self.resolver.resolve_async(comp.domain)
-                            if re_prof.ats_type != comp.ats_type or re_prof.ats_identifier != comp.ats_identifier:
-                                self.catalog.add(re_prof, persist=True)
-                        except Exception:
-                            pass
+                    if comp:
+                        errors[comp.id] = err_str
+                        logger.debug(f"Sync failed for {comp.name}: {err_str}")
+                        if persist:
+                            await asyncio.to_thread(self.store.update_sync_state, comp.id, failed=True, error=err_str)
+                        if comp.domain and ("HTTP 404" in err_str or "HTTP 410" in err_str):
+                            try:
+                                re_prof = await asyncio.wait_for(self.resolver.resolve_async(comp.domain), timeout=10.0)
+                                if re_prof.ats_type != comp.ats_type or re_prof.ats_identifier != comp.ats_identifier:
+                                    self.catalog.add(re_prof, persist=True)
+                            except Exception:
+                                pass
                     continue
 
-                _, jobs = res
                 total_fetched += len(jobs)
 
                 if persist:
