@@ -1,0 +1,196 @@
+"""Comprehensive tests for Phases 1, 2, and 3 of the JobScrap Upgrade Roadmap."""
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from fastapi.testclient import TestClient
+
+from api import app
+from jobscrap import CompanyProfile, JobFilter, JobListing, JobScraper, JobStore
+from jobscrap.catalog.registry import CompanyCatalog
+from jobscrap.core.query import parse_query
+from jobscrap.core.taxonomy import normalize_industry
+from jobscrap.discovery.detector import fingerprint_html
+from jobscrap.engines import get_engine, is_supported
+from jobscrap.engines.jsonld import JsonLdEngine
+from jobscrap.mcp_server import handle_mcp_request
+from jobscrap.pipeline.nl_search import parse_nl_query
+
+
+class TestRoadmapPhases(unittest.TestCase):
+    def test_phase1_boolean_query_parser_and_synonyms(self):
+        pq = parse_query('backend (python OR k8s) -intern')
+        self.assertTrue(pq.matches("senior backend engineer python kubernetes", title_l="senior backend engineer"))
+        self.assertFalse(pq.matches("backend python intern", title_l="backend python intern"))
+        self.assertFalse(pq.matches("frontend react developer", title_l="frontend react developer"))
+        fts = pq.to_fts5()
+        self.assertIsNotNone(fts)
+        self.assertIn("kuber", fts)
+
+    def test_phase1_industry_taxonomy_and_facets(self):
+        self.assertEqual(normalize_industry("FinTech & WealthTech"), "FinTech")
+        self.assertEqual(normalize_industry("Generative AI & LLM Infrastructure"), "AI & ML")
+        self.assertEqual(normalize_industry("Cement & Ready-Mixed Concrete Manufacturing"), "Manufacturing & Industrial")
+
+        client = TestClient(app)
+        res = client.get("/filters")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertIn("canonical_industries", data)
+        self.assertIn("catalog_industries", data)
+        self.assertIn("ats_engines", data)
+
+    def test_phase1_jsonld_custom_engine(self):
+        html_doc = """
+        <html><head>
+        <script type="application/ld+json">
+        {
+          "@context": "https://schema.org",
+          "@type": "JobPosting",
+          "title": "Backend Python Engineer",
+          "description": "Build FastAPI services with PostgreSQL and Docker. 1-3 years experience. 18 LPA.",
+          "datePosted": "2026-12-05T10:00:00Z",
+          "employmentType": "FULL_TIME",
+          "jobLocation": {"@type": "Place", "address": {"@type": "PostalAddress", "addressLocality": "Bengaluru", "addressCountry": "India"}},
+          "url": "https://example.com/jobs/1"
+        }
+        </script>
+        </head></html>
+        """
+        comp = CompanyProfile(id="ex", name="ExampleCo", domain="example.com", careers_url="https://example.com/careers", ats_type="custom")
+        jobs = JsonLdEngine().parse_html(html_doc, comp)
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0].title, "Backend Python Engineer")
+        self.assertIn("Python", jobs[0].skills)
+        self.assertIn("FastAPI", jobs[0].skills)
+        self.assertEqual(jobs[0].country, "India")
+        self.assertEqual(jobs[0].min_yoe, 1)
+        self.assertEqual(jobs[0].max_yoe, 3)
+
+    def test_phase1_and_3_fts5_enrichment_and_expanded_filters(self):
+        j1 = JobListing(
+            id="gh_e1",
+            source="greenhouse",
+            source_type="ats",
+            company="FinCo",
+            title="Backend Python Engineer",
+            location="Bengaluru, India",
+            url="https://boards.greenhouse.io/finco/1",
+            description="Work with Python, FastAPI, Kubernetes, and PostgreSQL. 1-3 years experience. Visa sponsorship available. 20 LPA.",
+            department="Engineering",
+            min_salary_inr=2000000,
+            max_salary_inr=2000000,
+            posted_date="2026-12-06T08:00:00Z",
+        )
+        j2 = JobListing(
+            id="lv_e2",
+            source="lever",
+            source_type="ats",
+            company="BlockCo",
+            title="Backend Intern",
+            location="Remote",
+            url="https://jobs.lever.co/blockco/2",
+            description="No visa sponsorship. Python.",
+            is_remote=True,
+            job_type="internship",
+            posted_date="2026-12-06T09:00:00Z",
+        )
+        self.assertTrue(j1.visa_sponsored)
+        self.assertFalse(j2.visa_sponsored)
+        self.assertEqual(j1.country, "India")
+        self.assertTrue(len(j1.summary) > 10)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = JobStore(db_path=Path(tmpdir) / "fts_test.db")
+            store.sync_company_jobs("finco", [j1])
+            store.sync_company_jobs("blockco", [j2])
+
+            rows = store.query_jobs(
+                JobFilter(
+                    raw_query="backend (python OR go) -intern",
+                    skills=["FastAPI"],
+                    exclude_companies=["BlockCo"],
+                    ats_type="greenhouse,lever",
+                    work_mode="onsite,remote",
+                    min_yoe=1,
+                    max_yoe=4,
+                    visa_sponsored=True,
+                    country="India",
+                    posted_within_days=7,
+                ),
+                sort_by="relevance",
+            )
+            self.assertEqual([r["id"] for r in rows], ["gh_e1"])
+
+    def test_phase2_new_ats_engines_and_detector(self):
+        for eng in ("workable", "bamboohr", "rippling", "dover", "darwinbox", "zohorecruit", "custom"):
+            self.assertTrue(is_supported(eng))
+            self.assertIsNotNone(get_engine(eng))
+
+        self.assertEqual(
+            fingerprint_html("", "https://acme.wd5.myworkdayjobs.com/en-US/Acme_Careers"),
+            ("workday", "acme|wd5|Acme_Careers"),
+        )
+        self.assertEqual(fingerprint_html("", "https://apply.workable.com/acme-corp/"), ("workable", "acme-corp"))
+        self.assertEqual(fingerprint_html("", "https://acme.bamboohr.com/careers"), ("bamboohr", "acme"))
+        self.assertEqual(fingerprint_html("", "https://ats.rippling.com/acme/jobs"), ("rippling", "acme"))
+        self.assertEqual(fingerprint_html("", "https://app.dover.com/careers-page/acme"), ("dover", "acme"))
+        self.assertEqual(fingerprint_html("", "https://acme.darwinbox.in/ms/candidate/careers"), ("darwinbox", "acme"))
+        self.assertEqual(fingerprint_html("", "https://acme.zohorecruit.in/jobs/Careers"), ("zohorecruit", "acme"))
+        self.assertEqual(
+            fingerprint_html('<script type="application/ld+json">{"@type":"JobPosting"}</script>', "https://acme.com/jobs"),
+            ("custom", None),
+        )
+
+        # Verify Workable/BambooHR/Rippling/Dover/Darwinbox/Zoho parsers
+        comp = CompanyProfile(id="acme", name="Acme", domain="acme.com", careers_url="https://acme.com")
+        wk = get_engine("workable")._parse_job({"shortcode": "ABC1", "title": "Support Engineer", "remote": True}, comp, "acme")
+        self.assertEqual(wk.source, "workable")
+        bh = get_engine("bamboohr")._parse_job({"id": "12", "jobOpeningName": "IT Analyst", "isRemote": False}, comp, "acme")
+        self.assertEqual(bh.source, "bamboohr")
+        rp = get_engine("rippling")._parse_job({"uuid": "r1", "name": "SRE"}, comp)
+        self.assertEqual(rp.source, "rippling")
+        dv = get_engine("dover")._parse_job({"id": "d1", "title": "Full Stack Engineer", "is_remote": True}, comp)
+        self.assertEqual(dv.source, "dover")
+        dbx = get_engine("darwinbox")._parse_job({"id": "x1", "title": "HR Ops", "location": "Mumbai"}, comp, "acme")
+        self.assertEqual(dbx.source, "darwinbox")
+        zh = get_engine("zohorecruit")._parse_job({"id": "z1", "Posting_Title": "QA Engineer", "City": "Chennai"}, comp, "acme")
+        self.assertEqual(zh.source, "zohorecruit")
+
+    def test_phase3_nl_search_and_mcp_server(self):
+        flt = parse_nl_query("remote backend python roles in fintech 0-2 yoe paying >15 LPA")
+        self.assertEqual(flt.work_mode, "remote")
+        self.assertEqual(flt.industry, "FinTech")
+        self.assertEqual(flt.min_yoe, 0)
+        self.assertEqual(flt.max_yoe, 2)
+        self.assertEqual(flt.min_salary_inr, 1500000)
+        self.assertIn("Python", flt.skills or [])
+
+        client = TestClient(app)
+        res = client.post("/search/nl", json={"prompt": "remote backend python roles in fintech 0-2 yoe paying >15 LPA"})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["parsed_filter"]["min_salary_inr"], 1500000)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = JobStore(db_path=Path(tmpdir) / "mcp_test.db")
+            catalog = CompanyCatalog()
+            scraper = JobScraper(catalog=catalog, store=store)
+
+            init_resp = handle_mcp_request({"jsonrpc": "2.0", "id": 1, "method": "initialize"}, scraper, store, catalog)
+            self.assertEqual(init_resp["result"]["serverInfo"]["name"], "jobscrap-mcp")
+
+            tools_resp = handle_mcp_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, scraper, store, catalog)
+            self.assertEqual(len(tools_resp["result"]["tools"]), 4)
+
+            facets_resp = handle_mcp_request(
+                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "get_filter_facets", "arguments": {}}},
+                scraper, store, catalog,
+            )
+            payload = json.loads(facets_resp["result"]["content"][0]["text"])
+            self.assertIn("canonical_industries", payload)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -46,11 +46,53 @@ def fingerprint_html(html_content: str, current_url: str = "") -> Tuple[Optional
         token = sr_match.group(1).split("/")[0].split("?")[0]
         return "smartrecruiters", token
 
-    # 5. Workday Detection
-    # e.g. https://{tenant}.wd3.myworkdayjobs.com/
-    wd_match = re.search(r"https?://([a-zA-Z0-9_-]+)\.wd\d*\.myworkdayjobs\.com", combined, re.I)
+    # 5. Workday Detection (wd1..wd12, optional site path)
+    # e.g. https://{tenant}.wd3.myworkdayjobs.com/en-US/{site}
+    wd_match = re.search(
+        r"https?://([a-zA-Z0-9_-]+)\.wd(\d+)\.myworkdayjobs\.com(?:/[a-z]{2}-[A-Z]{2})?(?:/([a-zA-Z0-9_-]+))?",
+        combined,
+        re.I,
+    )
     if wd_match:
         tenant = wd_match.group(1)
-        return "workday", tenant
+        wd_num = wd_match.group(2)
+        site = wd_match.group(3)
+        if site and site.lower() not in ("wday", "cxs"):
+            return "workday", f"{tenant}|wd{wd_num}|{site}"
+        return "workday", f"{tenant}|wd{wd_num}"
+
+    # 6. Workable
+    wk_match = re.search(r"apply\.workable\.com/(?:api/v\d+/accounts/)?([a-zA-Z0-9_-]+)", combined, re.I)
+    if wk_match and wk_match.group(1).lower() not in ("api", "j"):
+        return "workable", wk_match.group(1)
+
+    # 7. BambooHR
+    bamboo_match = re.search(r"https?://([a-zA-Z0-9_-]+)\.bamboohr\.com/careers", combined, re.I)
+    if bamboo_match:
+        return "bamboohr", bamboo_match.group(1)
+
+    # 8. Rippling
+    rippling_match = re.search(r"ats\.rippling\.com/(?:[a-z]{2}-[A-Z]{2}/)?([a-zA-Z0-9_-]+)", combined, re.I)
+    if rippling_match and rippling_match.group(1).lower() not in ("api", "jobs"):
+        return "rippling", rippling_match.group(1)
+
+    # 9. Dover
+    dover_match = re.search(r"app\.dover\.com/(?:apply|careers-page|jobs)/([a-zA-Z0-9_-]+)", combined, re.I)
+    if dover_match:
+        return "dover", dover_match.group(1)
+
+    # 10. Darwinbox
+    db_match = re.search(r"https?://([a-zA-Z0-9_-]+)\.darwinbox\.(?:in|com)", combined, re.I)
+    if db_match:
+        return "darwinbox", db_match.group(1)
+
+    # 11. Zoho Recruit
+    zoho_match = re.search(r"https?://([a-zA-Z0-9_-]+)\.zohorecruit\.(?:in|com)", combined, re.I)
+    if zoho_match:
+        return "zohorecruit", zoho_match.group(1)
+
+    # 12. Generic schema.org/JobPosting JSON-LD fallback
+    if "application/ld+json" in combined.lower() and "jobposting" in combined.lower():
+        return "custom", None
 
     return None, None

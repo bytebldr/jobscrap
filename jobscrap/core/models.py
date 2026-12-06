@@ -7,6 +7,9 @@ import re
 from typing import Any, Dict, List, Optional
 import uuid
 
+from jobscrap.core.query import ParsedQuery, keyword_stems, parse_query, term_matches_text
+from jobscrap.core.taxonomy import industry_matches, normalize_industry
+
 _LOCATION_ALIAS_GROUPS = (
     ("bengaluru", "bangalore", "banglore", "blr"),
     ("mumbai", "bombay"),
@@ -131,37 +134,29 @@ def expand_location_aliases(location: str) -> List[str]:
     return aliases
 
 
-def keyword_stems(phrase: str) -> List[str]:
-    """Extract normalized lowercase stems for multi-word or slightly misspelled role queries."""
-    tokens = re.findall(r"[a-z0-9]+", phrase.lower())
-    if len(tokens) > 2:
-        core = [t for t in tokens if t not in _ROLE_FILLERS]
-        if core:
-            tokens = core
-    # Prefix to 5 chars for longer words so 'enginer' -> 'engin' matches 'engineer'
-    return [tok[:5] if len(tok) >= 6 else tok for tok in tokens]
-
-
-def keyword_matches_text(keyword: str, text_l: str) -> bool:
-    """Match keyword as substring, falling back to word-prefix token match for multi-word/typo queries."""
-    kw_l = keyword.strip().lower()
-    if not kw_l:
-        return True
-    if kw_l in text_l:
-        return True
-    stems = keyword_stems(kw_l)
-    if not stems:
-        return False
-    return all(re.search(rf"\b{re.escape(stem)}", text_l) for stem in stems)
+def split_multi_values(raw: Optional[Any]) -> List[str]:
+    """Split a comma-separated string or list into normalized non-empty lowercase values, ignoring 'all'."""
+    if not raw:
+        return []
+    items = raw.split(",") if isinstance(raw, str) else raw
+    out: List[str] = []
+    for item in items:
+        val = normalize_filter_value(str(item))
+        if val:
+            out.append(val)
+    return out
 
 
 def compute_posted_after(
     posted_after: Optional[str] = None,
     posted_within_hours: Optional[int] = None,
+    posted_within_days: Optional[int] = None,
 ) -> Optional[str]:
-    """Resolve posted_within_hours or relative shorthands ('24h', '7d') into an ISO UTC cutoff string."""
+    """Resolve posted_within_hours, posted_within_days, or relative shorthands ('24h', '7d') into an ISO UTC cutoff."""
     if posted_within_hours is not None:
         return (datetime.now(timezone.utc) - timedelta(hours=posted_within_hours)).isoformat()
+    if posted_within_days is not None:
+        return (datetime.now(timezone.utc) - timedelta(days=posted_within_days)).isoformat()
     if not posted_after:
         return None
     val = posted_after.strip().lower()
@@ -205,7 +200,9 @@ class CompanyProfile:
     tags: List[str] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        d["canonical_industry"] = normalize_industry(self.industry)
+        return d
 
 @dataclass
 class JobListing:
@@ -228,11 +225,20 @@ class JobListing:
     scraped_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     status: str = "live"                   # 'live' | 'dead' | 'unchecked'
     dedup_group_id: Optional[str] = None   # Cross-portal deduplication ID
+    skills: List[str] = field(default_factory=list)
+    min_yoe: Optional[int] = None
+    max_yoe: Optional[int] = None
+    visa_sponsored: Optional[bool] = None
+    country: Optional[str] = None
+    summary: str = ""
     raw_metadata: Dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
+        from jobscrap.pipeline.enrichment import enrich_job
+
         if not self.id:
             self.id = str(uuid.uuid4())
+        enrich_job(self)
         if not self.experience_level:
             self.experience_level = infer_experience_level(self.title, self.description, self.job_type)
         if self.salary and not self.min_salary_inr:
@@ -256,31 +262,52 @@ class JobFilter:
 
     # Company-level pre-filters (applied before making HTTP requests)
     companies: Optional[List[str]] = None
+    exclude_companies: Optional[List[str]] = None
     industry: Optional[str] = None
     tier: Optional[int] = None
     ats_type: Optional[str] = None
     company_tags: Optional[List[str]] = None
 
     # Job-level post-filters
+    raw_query: Optional[str] = None          # Boolean query string e.g. 'backend (python OR go) -intern'
     keywords: Optional[List[str]] = None
     exclude_keywords: Optional[List[str]] = None
+    skills: Optional[List[str]] = None
+    department: Optional[List[str]] = None
     locations: Optional[List[str]] = None
+    country: Optional[str] = None
     is_remote: Optional[bool] = None
-    work_mode: Optional[str] = None          # 'remote', 'hybrid', 'onsite'
-    job_type: Optional[str] = None           # 'fulltime', 'internship', 'contract'
-    experience_level: Optional[str] = None   # 'fresher', 'mid', 'senior', 'lead'
+    work_mode: Optional[str] = None          # 'remote', 'hybrid', 'onsite' (comma-separated allowed)
+    job_type: Optional[str] = None           # 'fulltime', 'internship', 'contract' (comma-separated allowed)
+    experience_level: Optional[str] = None   # 'fresher', 'mid', 'senior', 'lead' (comma-separated allowed)
+    min_yoe: Optional[int] = None
+    max_yoe: Optional[int] = None
+    visa_sponsored: Optional[bool] = None
     min_salary_inr: Optional[int] = None
     posted_after: Optional[str] = None       # ISO date/datetime or relative ('24h', '7d')
     posted_within_hours: Optional[int] = None
+    posted_within_days: Optional[int] = None
     only_new: bool = False                   # Only return jobs unseen in previous syncs
     max_companies: Optional[int] = None      # Cap live companies scanned per request
 
+    def parsed_query(self) -> Optional[ParsedQuery]:
+        if self.raw_query and self.raw_query.strip():
+            return parse_query(self.raw_query)
+        return None
+
     def matches_company(self, company: CompanyProfile) -> bool:
-        if self.industry and self.industry.lower() not in company.industry.lower():
+        if self.exclude_companies:
+            comp_name_l = company.name.lower()
+            comp_id_l = company.id.lower()
+            if any(ex.strip().lower() in comp_name_l or ex.strip().lower() == comp_id_l for ex in self.exclude_companies if ex.strip()):
+                return False
+        industries = split_multi_values(self.industry)
+        if industries and not any(industry_matches(ind, company.industry) for ind in industries):
             return False
         if self.tier is not None and company.tier != self.tier:
             return False
-        if self.ats_type and company.ats_type.lower() != self.ats_type.lower():
+        ats_list = split_multi_values(self.ats_type)
+        if ats_list and company.ats_type.lower() not in ats_list:
             return False
         if self.company_tags:
             comp_tags = {t.lower() for t in company.tags}
@@ -292,15 +319,37 @@ class JobFilter:
         title_l = job.title.lower()
         dept_l = (job.department or "").lower()
         desc_l = (job.description or "").lower()
+        skills_l = " ".join(job.skills or []).lower()
         searchable = f"{title_l} {dept_l}"
+        combined = f"{searchable} {skills_l} {desc_l}"
 
-        if self.keywords:
-            combined = f"{searchable} {desc_l}"
-            if not any(keyword_matches_text(kw, combined) for kw in self.keywords if kw.strip()):
+        if self.exclude_companies:
+            comp_l = job.company.lower()
+            if any(ex.strip().lower() in comp_l for ex in self.exclude_companies if ex.strip()):
+                return False
+
+        pq = self.parsed_query()
+        if pq and not pq.is_empty():
+            if not pq.matches(combined, title_l=title_l):
+                return False
+        elif self.keywords:
+            if not any(term_matches_text(kw, combined) for kw in self.keywords if kw.strip()):
                 return False
 
         if self.exclude_keywords:
             if any(ex.strip().lower() in title_l for ex in self.exclude_keywords if ex.strip()):
+                return False
+
+        if self.skills:
+            job_skill_set = {s.lower() for s in (job.skills or [])}
+            for req_skill in self.skills:
+                rs = req_skill.strip().lower()
+                if rs and rs not in job_skill_set and not term_matches_text(rs, combined):
+                    return False
+
+        if self.department:
+            depts = self.department if isinstance(self.department, list) else split_multi_values(self.department)
+            if depts and not any(d.lower() in dept_l or d.lower() in title_l for d in depts):
                 return False
 
         if self.locations:
@@ -309,28 +358,40 @@ class JobFilter:
             if expanded_locs and not any(alias in loc_l for alias in expanded_locs):
                 return False
 
+        country_val = normalize_filter_value(self.country)
+        if country_val:
+            job_country = (job.country or "").lower()
+            if country_val not in job_country and country_val not in job.location.lower():
+                return False
+
         if self.is_remote is not None and job.is_remote != self.is_remote:
             return False
 
-        wm = normalize_filter_value(self.work_mode)
-        if wm:
+        wms = split_multi_values(self.work_mode)
+        if wms:
             combined_wm = f"{title_l} {job.location.lower()} {desc_l}"
             is_rem = job.is_remote or "remote" in combined_wm or "wfh" in combined_wm or "work from home" in combined_wm
             is_hyb = "hybrid" in combined_wm
-            if wm == "remote" and not is_rem:
-                return False
-            if wm == "hybrid" and not is_hyb:
-                return False
-            if wm == "onsite" and (is_rem or is_hyb):
+            job_wm = "remote" if is_rem else ("hybrid" if is_hyb else "onsite")
+            if job_wm not in wms:
                 return False
 
-        jt = normalize_filter_value(self.job_type)
-        if jt and job.job_type.lower() != jt:
+        jts = split_multi_values(self.job_type)
+        if jts and job.job_type.lower() not in jts:
             return False
 
-        if self.experience_level:
-            target_exp = normalize_experience_level(self.experience_level)
-            if target_exp and job.experience_level.lower() != target_exp:
+        exps = [normalize_experience_level(e) for e in split_multi_values(self.experience_level)]
+        exps = [e for e in exps if e]
+        if exps and job.experience_level.lower() not in exps:
+            return False
+
+        if self.min_yoe is not None and job.max_yoe is not None and job.max_yoe < self.min_yoe:
+            return False
+        if self.max_yoe is not None and job.min_yoe is not None and job.min_yoe > self.max_yoe:
+            return False
+
+        if self.visa_sponsored is not None:
+            if job.visa_sponsored != self.visa_sponsored:
                 return False
 
         if self.min_salary_inr is not None:
@@ -338,7 +399,7 @@ class JobFilter:
             if salary_val is None or salary_val < self.min_salary_inr:
                 return False
 
-        cutoff = compute_posted_after(self.posted_after, self.posted_within_hours)
+        cutoff = compute_posted_after(self.posted_after, self.posted_within_hours, self.posted_within_days)
         if cutoff and job.posted_date:
             if "T" in cutoff and "T" in job.posted_date:
                 try:

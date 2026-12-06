@@ -9,23 +9,32 @@ from jobscrap.core.models import split_query_terms
 
 
 def _build_filter(args) -> JobFilter:
-    keywords = split_query_terms(getattr(args, "query", None))
+    q_raw = getattr(args, "query", None)
+    is_bool = bool(q_raw and any(op in q_raw for op in (" OR ", " AND ", " NOT ", '"', "(", " -")))
+    keywords = None if is_bool else split_query_terms(q_raw)
     exclude = split_query_terms(getattr(args, "exclude", None))
     locations = split_query_terms(getattr(args, "location", None))
     companies = [c.strip() for c in args.company.split(",") if c.strip()] if getattr(args, "company", None) else None
+    exclude_companies = [c.strip() for c in args.exclude_company.split(",") if c.strip()] if getattr(args, "exclude_company", None) else None
 
     return JobFilter(
         companies=companies,
+        exclude_companies=exclude_companies,
         industry=getattr(args, "industry", None),
         tier=getattr(args, "tier", None),
         ats_type=getattr(args, "ats", None),
+        raw_query=q_raw if is_bool else None,
         keywords=keywords,
         exclude_keywords=exclude,
+        skills=split_query_terms(getattr(args, "skills", None)),
         locations=locations,
+        country=getattr(args, "country", None),
         is_remote=True if getattr(args, "remote", False) else None,
         work_mode=getattr(args, "work_mode", None),
         job_type=getattr(args, "job_type", None),
         experience_level=getattr(args, "experience_level", None),
+        min_yoe=getattr(args, "min_yoe", None),
+        max_yoe=getattr(args, "max_yoe", None),
         min_salary_inr=int(args.min_salary_lpa * 100000) if getattr(args, "min_salary_lpa", None) is not None else None,
         posted_within_hours=getattr(args, "hours", None),
         only_new=getattr(args, "only_new", False),
@@ -45,6 +54,11 @@ def _add_filter_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--job-type", choices=["fulltime", "internship", "contract"], help="Filter by job type")
     parser.add_argument("--exp", "--experience-level", dest="experience_level", help="Experience level (e.g. '0-1', 'fresher', 'mid', 'senior', 'lead')")
     parser.add_argument("--min-salary-lpa", type=float, help="Minimum annual salary in LPA")
+    parser.add_argument("--skills", help="Comma-separated required skills (e.g. 'Python,FastAPI')")
+    parser.add_argument("--country", help="Filter by country (e.g. 'India')")
+    parser.add_argument("--exclude-company", help="Comma-separated companies to exclude")
+    parser.add_argument("--min-yoe", type=int, help="Minimum years of experience")
+    parser.add_argument("--max-yoe", type=int, help="Maximum years of experience")
     parser.add_argument("--hours", type=int, help="Only jobs posted within last N hours (e.g. 24)")
     parser.add_argument("--limit", "-n", type=int, default=25, help="Maximum results to return")
     parser.add_argument("--json", action="store_true", help="Output raw JSON")
@@ -86,6 +100,8 @@ def main():
     cmd_sync.add_argument("--only-new", action="store_true", help="Show only newly discovered jobs since previous sync")
     cmd_sync.add_argument("--concurrency", type=int, default=16, help="Parallel fetch concurrency")
     cmd_sync.add_argument("--watch", type=float, default=0, help="Auto-repeat sync every N minutes (0 = run once)")
+    cmd_sync.add_argument("--daemon", action="store_true", help="Run staggered Tier 1->2->3 background sync scheduler")
+    cmd_sync.add_argument("--interval-hours", type=float, default=6.0, help="Daemon sync interval in hours (default: 6)")
 
     # Command: catalog
     cmd_catalog = subparsers.add_parser("catalog", help="List pre-indexed companies in the catalog")
@@ -139,6 +155,13 @@ def main():
 
     elif args.command == "sync":
         flt = _build_filter(args)
+        if getattr(args, "daemon", False):
+            scraper.run_daemon_sync(
+                job_filter=flt,
+                interval_hours=getattr(args, "interval_hours", 6.0),
+                concurrency=args.concurrency,
+            )
+            return
         while True:
             try:
                 res = scraper.sync_jobs(

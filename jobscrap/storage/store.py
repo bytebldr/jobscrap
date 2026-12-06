@@ -13,10 +13,11 @@ from jobscrap.core.models import (
     JobListing,
     compute_posted_after,
     expand_location_aliases,
-    keyword_stems,
     normalize_experience_level,
     normalize_filter_value,
+    split_multi_values,
 )
+from jobscrap.core.query import keyword_stems, parse_query
 
 
 def _resolve_default_db() -> Path:
@@ -30,7 +31,10 @@ def _resolve_default_db() -> Path:
 
 
 DEFAULT_JOBS_DB = _resolve_default_db()
-VALID_ATS_SOURCES = ("greenhouse", "lever", "ashby", "smartrecruiters", "workday")
+VALID_ATS_SOURCES = (
+    "greenhouse", "lever", "ashby", "smartrecruiters", "workday",
+    "custom", "jsonld", "workable", "bamboohr", "rippling", "dover", "darwinbox", "zohorecruit",
+)
 
 
 class JobStore:
@@ -76,7 +80,13 @@ class JobStore:
                 status TEXT DEFAULT 'live',
                 dedup_group_id TEXT,
                 min_salary_inr INTEGER,
-                max_salary_inr INTEGER
+                max_salary_inr INTEGER,
+                skills TEXT,
+                min_yoe INTEGER,
+                max_yoe INTEGER,
+                visa_sponsored INTEGER,
+                country TEXT,
+                summary TEXT
             );
             """)
             # Migrate older jobs.db schemas missing newer columns
@@ -88,6 +98,12 @@ class JobStore:
                 "department": "ALTER TABLE jobs ADD COLUMN department TEXT;",
                 "first_seen_at": "ALTER TABLE jobs ADD COLUMN first_seen_at TEXT;",
                 "last_seen_at": "ALTER TABLE jobs ADD COLUMN last_seen_at TEXT;",
+                "skills": "ALTER TABLE jobs ADD COLUMN skills TEXT;",
+                "min_yoe": "ALTER TABLE jobs ADD COLUMN min_yoe INTEGER;",
+                "max_yoe": "ALTER TABLE jobs ADD COLUMN max_yoe INTEGER;",
+                "visa_sponsored": "ALTER TABLE jobs ADD COLUMN visa_sponsored INTEGER;",
+                "country": "ALTER TABLE jobs ADD COLUMN country TEXT;",
+                "summary": "ALTER TABLE jobs ADD COLUMN summary TEXT;",
             }
             for col, ddl in migrations.items():
                 if col not in existing_cols:
@@ -98,6 +114,40 @@ class JobStore:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_title ON jobs(title);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_first_seen ON jobs(first_seen_at);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_country ON jobs(country);")
+
+            fts_existed = bool(
+                conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs_fts'"
+                ).fetchone()
+            )
+            # FTS5 full-text search index with BM25 ranking
+            conn.execute("""
+            CREATE VIRTUAL TABLE IF NOT EXISTS jobs_fts USING fts5(
+                title, department, company, skills, description,
+                content='jobs', content_rowid='rowid'
+            );
+            """)
+            conn.execute("""
+            CREATE TRIGGER IF NOT EXISTS jobs_ai AFTER INSERT ON jobs BEGIN
+                INSERT INTO jobs_fts(rowid, title, department, company, skills, description)
+                VALUES (new.rowid, new.title, COALESCE(new.department,''), new.company, COALESCE(new.skills,''), COALESCE(new.description,''));
+            END;
+            """)
+            conn.execute("""
+            CREATE TRIGGER IF NOT EXISTS jobs_ad AFTER DELETE ON jobs BEGIN
+                INSERT INTO jobs_fts(jobs_fts, rowid, title, department, company, skills, description)
+                VALUES ('delete', old.rowid, old.title, COALESCE(old.department,''), old.company, COALESCE(old.skills,''), COALESCE(old.description,''));
+            END;
+            """)
+            conn.execute("""
+            CREATE TRIGGER IF NOT EXISTS jobs_au AFTER UPDATE ON jobs BEGIN
+                INSERT INTO jobs_fts(jobs_fts, rowid, title, department, company, skills, description)
+                VALUES ('delete', old.rowid, old.title, COALESCE(old.department,''), old.company, COALESCE(old.skills,''), COALESCE(old.description,''));
+                INSERT INTO jobs_fts(rowid, title, department, company, skills, description)
+                VALUES (new.rowid, new.title, COALESCE(new.department,''), new.company, COALESCE(new.skills,''), COALESCE(new.description,''));
+            END;
+            """)
 
             # Purge any legacy third-party aggregator rows (naukri, shine, indeed, instahyre, etc.)
             placeholders = ",".join("?" for _ in VALID_ATS_SOURCES)
@@ -105,6 +155,12 @@ class JobStore:
                 f"DELETE FROM jobs WHERE LOWER(source) NOT IN ({placeholders})",
                 VALID_ATS_SOURCES,
             )
+
+            # Rebuild FTS5 index when migrating an existing populated jobs table
+            if not fts_existed:
+                job_cnt = conn.execute("SELECT COUNT(*) AS c FROM jobs").fetchone()["c"]
+                if job_cnt > 0:
+                    conn.execute("INSERT INTO jobs_fts(jobs_fts) VALUES('rebuild');")
 
     def sync_company_jobs(self, company_id: str, jobs: List[JobListing]) -> Tuple[List[JobListing], int]:
         """
@@ -133,12 +189,14 @@ class JobStore:
                         id, source, source_type, company, company_id, title, location, url,
                         description, is_remote, job_type, experience_level, department,
                         posted_date, first_seen_at, last_seen_at, scraped_at, status,
-                        dedup_group_id, min_salary_inr, max_salary_inr
+                        dedup_group_id, min_salary_inr, max_salary_inr,
+                        skills, min_yoe, max_yoe, visa_sponsored, country, summary
                     ) VALUES (
                         :id, :source, :source_type, :company, :company_id, :title, :location, :url,
                         :description, :is_remote, :job_type, :experience_level, :department,
                         :posted_date, :first_seen_at, :last_seen_at, :scraped_at, 'live',
-                        :dedup_group_id, :min_salary_inr, :max_salary_inr
+                        :dedup_group_id, :min_salary_inr, :max_salary_inr,
+                        :skills, :min_yoe, :max_yoe, :visa_sponsored, :country, :summary
                     ) ON CONFLICT(id) DO UPDATE SET
                         title=excluded.title,
                         location=excluded.location,
@@ -154,7 +212,13 @@ class JobStore:
                         status='live',
                         dedup_group_id=COALESCE(excluded.dedup_group_id, jobs.dedup_group_id),
                         min_salary_inr=COALESCE(excluded.min_salary_inr, jobs.min_salary_inr),
-                        max_salary_inr=COALESCE(excluded.max_salary_inr, jobs.max_salary_inr);
+                        max_salary_inr=COALESCE(excluded.max_salary_inr, jobs.max_salary_inr),
+                        skills=excluded.skills,
+                        min_yoe=COALESCE(excluded.min_yoe, jobs.min_yoe),
+                        max_yoe=COALESCE(excluded.max_yoe, jobs.max_yoe),
+                        visa_sponsored=COALESCE(excluded.visa_sponsored, jobs.visa_sponsored),
+                        country=COALESCE(excluded.country, jobs.country),
+                        summary=COALESCE(NULLIF(excluded.summary, ''), jobs.summary);
                     """,
                     {
                         "id": job.id,
@@ -177,6 +241,12 @@ class JobStore:
                         "dedup_group_id": job.dedup_group_id,
                         "min_salary_inr": job.min_salary_inr,
                         "max_salary_inr": job.max_salary_inr,
+                        "skills": json.dumps(job.skills or []),
+                        "min_yoe": job.min_yoe,
+                        "max_yoe": job.max_yoe,
+                        "visa_sponsored": None if job.visa_sponsored is None else (1 if job.visa_sponsored else 0),
+                        "country": job.country,
+                        "summary": job.summary or "",
                     },
                 )
 
@@ -202,109 +272,215 @@ class JobStore:
         offset: int = 0,
         sort_by: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """Query persisted jobs with parameterized SQL filters."""
+        """Query persisted jobs with FTS5 BM25 ranking and parameterized SQL filters."""
         placeholders = ",".join("?" for _ in VALID_ATS_SOURCES)
-        clauses = ["status = ?", f"LOWER(source) IN ({placeholders})"]
+        clauses = ["j.status = ?", f"LOWER(j.source) IN ({placeholders})"]
         params: List[Any] = [status, *VALID_ATS_SOURCES]
+        fts_expr: Optional[str] = None
+        join_fts = ""
 
         if job_filter:
-            if job_filter.keywords:
-                kw_sub = []
+            pq = job_filter.parsed_query()
+            if pq and not pq.is_empty():
+                fts_expr = pq.to_fts5()
+                for ex in pq.exclude_terms:
+                    clauses.append("LOWER(j.title) NOT LIKE ?")
+                    params.append(f"%{ex}%")
+            elif job_filter.keywords:
+                kw_expr_parts = []
                 for kw in job_filter.keywords:
                     if kw.strip():
-                        stems = keyword_stems(kw)
-                        if stems:
-                            stem_clauses = []
-                            for stem in stems:
-                                like = f"%{stem}%"
-                                stem_clauses.append("(title LIKE ? OR department LIKE ? OR description LIKE ?)")
-                                params.extend([like, like, like])
-                            kw_sub.append("(" + " AND ".join(stem_clauses) + ")")
-                if kw_sub:
-                    clauses.append("(" + " OR ".join(kw_sub) + ")")
+                        p_kw = parse_query(kw)
+                        part = p_kw.to_fts5()
+                        if part:
+                            kw_expr_parts.append(part)
+                if kw_expr_parts:
+                    fts_expr = " OR ".join(f"({p})" for p in kw_expr_parts)
+
+            if fts_expr:
+                join_fts = "JOIN jobs_fts f ON j.rowid = f.rowid"
+                clauses.append("jobs_fts MATCH ?")
+                params.append(fts_expr)
 
             if job_filter.exclude_keywords:
                 for ex in job_filter.exclude_keywords:
                     if ex.strip():
-                        clauses.append("title NOT LIKE ?")
+                        clauses.append("j.title NOT LIKE ?")
                         params.append(f"%{ex.strip()}%")
+
+            if job_filter.skills:
+                for sk in job_filter.skills:
+                    if sk.strip():
+                        like_sk = f"%{sk.strip()}%"
+                        clauses.append("(j.skills LIKE ? OR j.title LIKE ? OR j.description LIKE ?)")
+                        params.extend([like_sk, like_sk, like_sk])
+
+            if job_filter.department:
+                depts = job_filter.department if isinstance(job_filter.department, list) else split_multi_values(job_filter.department)
+                if depts:
+                    dept_sub = []
+                    for d in depts:
+                        dept_sub.append("(j.department LIKE ? OR j.title LIKE ?)")
+                        params.extend([f"%{d}%", f"%{d}%"])
+                    clauses.append("(" + " OR ".join(dept_sub) + ")")
 
             if job_filter.locations:
                 loc_sub = []
                 for loc in job_filter.locations:
                     for alias in expand_location_aliases(loc):
-                        loc_sub.append("location LIKE ?")
+                        loc_sub.append("j.location LIKE ?")
                         params.append(f"%{alias}%")
                 if loc_sub:
                     clauses.append("(" + " OR ".join(loc_sub) + ")")
+
+            country_val = normalize_filter_value(job_filter.country)
+            if country_val:
+                clauses.append("(LOWER(COALESCE(j.country,'')) LIKE ? OR LOWER(COALESCE(j.location,'')) LIKE ?)")
+                params.extend([f"%{country_val}%", f"%{country_val}%"])
 
             if job_filter.companies:
                 comp_sub = []
                 for c in job_filter.companies:
                     if c.strip():
-                        comp_sub.append("(company LIKE ? OR company_id = ?)")
+                        comp_sub.append("(j.company LIKE ? OR j.company_id = ?)")
                         params.extend([f"%{c.strip()}%", c.strip().lower()])
                 if comp_sub:
                     clauses.append("(" + " OR ".join(comp_sub) + ")")
 
-            ats_val = normalize_filter_value(job_filter.ats_type)
-            if ats_val:
-                clauses.append("LOWER(source) = ?")
-                params.append(ats_val)
+            if job_filter.exclude_companies:
+                for ex_c in job_filter.exclude_companies:
+                    if ex_c.strip():
+                        clauses.append("LOWER(j.company) NOT LIKE ?")
+                        params.append(f"%{ex_c.strip().lower()}%")
+
+            ats_list = split_multi_values(job_filter.ats_type)
+            if ats_list:
+                ats_ph = ",".join("?" for _ in ats_list)
+                clauses.append(f"LOWER(j.source) IN ({ats_ph})")
+                params.extend(ats_list)
 
             if job_filter.is_remote is not None:
-                clauses.append("is_remote = ?")
+                clauses.append("j.is_remote = ?")
                 params.append(1 if job_filter.is_remote else 0)
 
-            wm = normalize_filter_value(job_filter.work_mode)
-            if wm == "remote":
-                clauses.append("(is_remote = 1 OR LOWER(title || ' ' || COALESCE(location, '') || ' ' || COALESCE(description, '')) LIKE '%remote%' OR LOWER(title || ' ' || COALESCE(description, '')) LIKE '%wfh%')")
-            elif wm == "hybrid":
-                clauses.append("LOWER(title || ' ' || COALESCE(location, '') || ' ' || COALESCE(description, '')) LIKE '%hybrid%'")
-            elif wm == "onsite":
-                clauses.append("is_remote = 0 AND LOWER(title || ' ' || COALESCE(location, '') || ' ' || COALESCE(description, '')) NOT LIKE '%remote%' AND LOWER(title || ' ' || COALESCE(location, '') || ' ' || COALESCE(description, '')) NOT LIKE '%hybrid%'")
+            wms = split_multi_values(job_filter.work_mode)
+            if wms:
+                wm_sub = []
+                for wm in wms:
+                    if wm == "remote":
+                        wm_sub.append("(j.is_remote = 1 OR LOWER(j.title || ' ' || COALESCE(j.location, '') || ' ' || COALESCE(j.description, '')) LIKE '%remote%' OR LOWER(j.title || ' ' || COALESCE(j.description, '')) LIKE '%wfh%')")
+                    elif wm == "hybrid":
+                        wm_sub.append("LOWER(j.title || ' ' || COALESCE(j.location, '') || ' ' || COALESCE(j.description, '')) LIKE '%hybrid%'")
+                    elif wm == "onsite":
+                        wm_sub.append("(j.is_remote = 0 AND LOWER(j.title || ' ' || COALESCE(j.location, '') || ' ' || COALESCE(j.description, '')) NOT LIKE '%remote%' AND LOWER(j.title || ' ' || COALESCE(j.location, '') || ' ' || COALESCE(j.description, '')) NOT LIKE '%hybrid%')")
+                if wm_sub:
+                    clauses.append("(" + " OR ".join(wm_sub) + ")")
 
-            jt = normalize_filter_value(job_filter.job_type)
-            if jt:
-                clauses.append("LOWER(job_type) = ?")
-                params.append(jt)
+            jts = split_multi_values(job_filter.job_type)
+            if jts:
+                jt_ph = ",".join("?" for _ in jts)
+                clauses.append(f"LOWER(j.job_type) IN ({jt_ph})")
+                params.extend(jts)
 
-            if job_filter.experience_level:
-                target_exp = normalize_experience_level(job_filter.experience_level)
-                if target_exp:
-                    clauses.append("LOWER(experience_level) = ?")
-                    params.append(target_exp)
+            exps = [normalize_experience_level(e) for e in split_multi_values(job_filter.experience_level)]
+            exps = [e for e in exps if e]
+            if exps:
+                exp_ph = ",".join("?" for _ in exps)
+                clauses.append(f"LOWER(j.experience_level) IN ({exp_ph})")
+                params.extend(exps)
+
+            if job_filter.min_yoe is not None:
+                clauses.append("(j.max_yoe IS NULL OR j.max_yoe >= ?)")
+                params.append(job_filter.min_yoe)
+            if job_filter.max_yoe is not None:
+                clauses.append("(j.min_yoe IS NULL OR j.min_yoe <= ?)")
+                params.append(job_filter.max_yoe)
+
+            if job_filter.visa_sponsored is not None:
+                clauses.append("j.visa_sponsored = ?")
+                params.append(1 if job_filter.visa_sponsored else 0)
 
             if job_filter.min_salary_inr is not None:
-                clauses.append("COALESCE(max_salary_inr, min_salary_inr, 0) >= ?")
+                clauses.append("COALESCE(j.max_salary_inr, j.min_salary_inr, 0) >= ?")
                 params.append(job_filter.min_salary_inr)
 
-            cutoff = compute_posted_after(job_filter.posted_after, job_filter.posted_within_hours)
+            cutoff = compute_posted_after(
+                job_filter.posted_after,
+                job_filter.posted_within_hours,
+                job_filter.posted_within_days,
+            )
             if cutoff:
                 clauses.append(
-                    "(posted_date IS NULL OR (LENGTH(posted_date) = 10 AND posted_date >= ?) OR (LENGTH(posted_date) > 10 AND posted_date >= ?))"
+                    "(j.posted_date IS NULL OR (LENGTH(j.posted_date) = 10 AND j.posted_date >= ?) OR (LENGTH(j.posted_date) > 10 AND j.posted_date >= ?))"
                 )
                 params.extend([cutoff[:10], cutoff])
 
         where_sql = " AND ".join(clauses)
-        order_sql = (
-            "COALESCE(max_salary_inr, min_salary_inr, 0) DESC, COALESCE(posted_date, first_seen_at, scraped_at) DESC"
-            if (sort_by or "").lower() == "salary_desc"
-            else "COALESCE(posted_date, first_seen_at, scraped_at) DESC"
-        )
+        sort_l = (sort_by or "").lower()
+        if sort_l == "salary_desc":
+            order_sql = "COALESCE(j.max_salary_inr, j.min_salary_inr, 0) DESC, COALESCE(j.posted_date, j.first_seen_at, j.scraped_at) DESC"
+        elif (sort_l == "relevance" or (fts_expr and not sort_l)) and join_fts:
+            order_sql = "bm25(jobs_fts) ASC, COALESCE(j.posted_date, j.first_seen_at, j.scraped_at) DESC"
+        else:
+            order_sql = "COALESCE(j.posted_date, j.first_seen_at, j.scraped_at) DESC"
+
         params.extend([limit, offset])
 
         with self._connect() as conn:
             rows = conn.execute(
                 f"""
-                SELECT * FROM jobs
+                SELECT j.* FROM jobs j
+                {join_fts}
                 WHERE {where_sql}
                 ORDER BY {order_sql}
                 LIMIT ? OFFSET ?
                 """,
                 params,
             ).fetchall()
-            return [dict(r) for r in rows]
+            out: List[Dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                if isinstance(d.get("skills"), str):
+                    try:
+                        d["skills"] = json.loads(d["skills"])
+                    except Exception:
+                        d["skills"] = []
+                if d.get("visa_sponsored") is not None:
+                    d["visa_sponsored"] = bool(d["visa_sponsored"])
+                out.append(d)
+            return out
+
+    def facets(self, limit: int = 20) -> Dict[str, Any]:
+        """Return live facet counts from stored jobs for UI filter dropdowns."""
+        with self._connect() as conn:
+            def _group(col: str) -> Dict[str, int]:
+                rows = conn.execute(
+                    f"SELECT COALESCE(NULLIF({col}, ''), 'unknown') AS k, COUNT(*) AS c FROM jobs WHERE status = 'live' GROUP BY k ORDER BY c DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+                return {r["k"]: r["c"] for r in rows}
+
+            remote_cnt = conn.execute("SELECT COUNT(*) AS c FROM jobs WHERE status = 'live' AND is_remote = 1").fetchone()["c"]
+            onsite_cnt = conn.execute("SELECT COUNT(*) AS c FROM jobs WHERE status = 'live' AND is_remote = 0").fetchone()["c"]
+
+            skill_counts: Dict[str, int] = {}
+            for row in conn.execute("SELECT skills FROM jobs WHERE status = 'live' AND skills IS NOT NULL").fetchall():
+                try:
+                    for sk in json.loads(row["skills"]):
+                        skill_counts[sk] = skill_counts.get(sk, 0) + 1
+                except Exception:
+                    continue
+            top_skills = dict(sorted(skill_counts.items(), key=lambda x: x[1], reverse=True)[:limit])
+
+            return {
+                "ats_engines": _group("source"),
+                "experience_levels": _group("experience_level"),
+                "job_types": _group("job_type"),
+                "work_modes": {"remote": remote_cnt, "onsite": onsite_cnt},
+                "top_locations": _group("location"),
+                "countries": _group("country"),
+                "top_skills": top_skills,
+            }
 
     def stats(self) -> Dict[str, Any]:
         with self._connect() as conn:

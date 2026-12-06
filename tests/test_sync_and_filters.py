@@ -18,8 +18,10 @@ class TestSyncAndFilters(unittest.TestCase):
         self.assertTrue(is_supported("greenhouse"))
         self.assertTrue(is_supported("ashby"))
         self.assertTrue(is_supported("workday"))
-        self.assertFalse(is_supported("custom"))
-        self.assertFalse(is_supported("bamboohr"))
+        self.assertTrue(is_supported("custom"))
+        self.assertTrue(is_supported("bamboohr"))
+        self.assertTrue(is_supported("workable"))
+        self.assertFalse(is_supported("unknown_ats"))
 
     def test_ssrf_guard(self):
         self.assertFalse(is_safe_url("http://localhost:8000/test"))

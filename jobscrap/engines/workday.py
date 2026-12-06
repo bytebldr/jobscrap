@@ -48,9 +48,12 @@ class WorkdayEngine(BaseCareerEngine):
             rest = parts[1].split("/")
             site = rest[1] if len(rest) > 1 else "Careers"
             return endpoint, base, site
-        tenant = company.ats_identifier or company.id
-        site = "Careers"
-        base = f"https://{tenant}.wd3.myworkdayjobs.com"
+        tenant_raw = company.ats_identifier or company.id
+        parts = tenant_raw.split("|")
+        tenant = parts[0]
+        wd_host = parts[1] if len(parts) > 1 and parts[1].startswith("wd") else "wd3"
+        site = parts[2] if len(parts) > 2 else "Careers"
+        base = f"https://{tenant}.{wd_host}.myworkdayjobs.com"
         endpoint = f"{base}/wday/cxs/{tenant}/{site}/jobs"
         return endpoint, base, site
 

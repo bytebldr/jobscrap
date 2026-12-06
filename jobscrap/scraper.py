@@ -2,7 +2,8 @@
 
 import asyncio
 import logging
-from typing import Dict, List, Optional, Union
+import time
+from typing import Callable, Dict, List, Optional, Union
 
 from jobscrap.catalog.registry import CompanyCatalog
 from jobscrap.core.config import JobScrapConfig
@@ -182,6 +183,44 @@ class JobScraper:
             )
         )
 
+    def run_daemon_sync(
+        self,
+        job_filter: Optional[JobFilter] = None,
+        interval_hours: float = 6.0,
+        concurrency: int = 16,
+        max_cycles: Optional[int] = None,
+        on_cycle: Optional[Callable[[int, SyncResult], None]] = None,
+    ) -> None:
+        """Staggered Tier 1 -> Tier 2 -> Tier 3 background sync scheduler with delta tracking."""
+        base_flt = job_filter or JobFilter()
+        tiers = [base_flt.tier] if base_flt.tier is not None else [1, 2, 3]
+        cycle = 0
+        while max_cycles is None or cycle < max_cycles:
+            cycle += 1
+            for t in tiers:
+                tier_flt = JobFilter(
+                    companies=base_flt.companies,
+                    exclude_companies=base_flt.exclude_companies,
+                    industry=base_flt.industry,
+                    tier=t,
+                    ats_type=base_flt.ats_type,
+                    raw_query=base_flt.raw_query,
+                    keywords=base_flt.keywords,
+                    exclude_keywords=base_flt.exclude_keywords,
+                    locations=base_flt.locations,
+                    only_new=True,
+                )
+                res = self.sync_jobs(job_filter=tier_flt, concurrency=concurrency, persist=True)
+                logger.info(
+                    f"[Daemon cycle {cycle} Tier {t}] scanned={res.companies_scanned} "
+                    f"new={len(res.new_jobs)} closed={res.closed_count}"
+                )
+                if on_cycle:
+                    on_cycle(t, res)
+            if max_cycles is not None and cycle >= max_cycles:
+                break
+            time.sleep(max(1.0, interval_hours * 3600.0))
+
     async def search_companies_async(
         self,
         query: str = "",
@@ -241,6 +280,7 @@ class JobScraper:
         exclude: Optional[Union[str, List[str]]] = None,
         location: Optional[Union[str, List[str]]] = None,
         company: Optional[Union[str, List[str]]] = None,
+        exclude_companies: Optional[Union[str, List[str]]] = None,
         industry: Optional[str] = None,
         tier: Optional[int] = None,
         ats: Optional[str] = None,
@@ -248,9 +288,16 @@ class JobScraper:
         work_mode: Optional[str] = None,
         job_type: Optional[str] = None,
         experience_level: Optional[str] = None,
+        skills: Optional[Union[str, List[str]]] = None,
+        department: Optional[Union[str, List[str]]] = None,
+        min_yoe: Optional[int] = None,
+        max_yoe: Optional[int] = None,
+        visa_sponsored: Optional[bool] = None,
+        country: Optional[str] = None,
         min_salary_inr: Optional[int] = None,
         posted_after: Optional[str] = None,
         posted_within_hours: Optional[int] = None,
+        posted_within_days: Optional[int] = None,
         only_new: bool = False,
         persist: bool = False,
         max_companies: Optional[int] = None,
@@ -258,21 +305,32 @@ class JobScraper:
         concurrency: int = 16,
     ) -> List[JobListing]:
         """Simplified flat-argument async job search/sync for embedding in other apps."""
+        q_str = query if isinstance(query, str) else None
+        is_bool = bool(q_str and any(op in q_str for op in (" OR ", " AND ", " NOT ", '"', "(", " -")))
         flt = JobFilter(
             companies=self._to_list(company),
+            exclude_companies=self._to_list(exclude_companies),
             industry=industry,
             tier=tier,
             ats_type=ats,
-            keywords=self._to_list(query),
+            raw_query=q_str if is_bool else None,
+            keywords=None if is_bool else self._to_list(query),
             exclude_keywords=self._to_list(exclude),
+            skills=self._to_list(skills),
+            department=self._to_list(department),
             locations=self._to_list(location),
+            country=country,
             is_remote=remote,
             work_mode=work_mode,
             job_type=job_type,
             experience_level=experience_level,
+            min_yoe=min_yoe,
+            max_yoe=max_yoe,
+            visa_sponsored=visa_sponsored,
             min_salary_inr=min_salary_inr,
             posted_after=posted_after,
             posted_within_hours=posted_within_hours,
+            posted_within_days=posted_within_days,
             only_new=only_new,
             max_companies=max_companies,
         )

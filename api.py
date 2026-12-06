@@ -3,12 +3,14 @@
 import csv
 import io
 from typing import Optional
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, Body, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
 from jobscrap.catalog.registry import CompanyCatalog
 from jobscrap.core.models import JobFilter, normalize_filter_value, split_query_terms
+from jobscrap.core.taxonomy import CANONICAL_INDUSTRIES, normalize_industry
+from jobscrap.pipeline.nl_search import parse_nl_query
 from jobscrap.scraper import JobScraper
 from jobscrap.storage.store import JobStore
 
@@ -87,12 +89,39 @@ async def get_company_jobs(target: str):
         raise HTTPException(status_code=404, detail=f"Failed to fetch jobs for '{target}': {str(e)}")
 
 
+@app.get("/filters")
+def get_filter_facets():
+    """Return live filter facets from catalog and synced job store."""
+    companies = catalog.all()
+    by_ats = {}
+    by_industry = {}
+    by_tier = {}
+    for c in companies:
+        by_ats[c.ats_type] = by_ats.get(c.ats_type, 0) + 1
+        canon = normalize_industry(c.industry)
+        by_industry[canon] = by_industry.get(canon, 0) + 1
+        by_tier[str(c.tier)] = by_tier.get(str(c.tier), 0) + 1
+
+    store_facets = store.facets()
+    return {
+        "canonical_industries": CANONICAL_INDUSTRIES,
+        "catalog_industries": dict(sorted(by_industry.items(), key=lambda x: x[1], reverse=True)),
+        "catalog_ats_engines": by_ats,
+        "catalog_tiers": by_tier,
+        **store_facets,
+    }
+
+
 @app.get("/search")
 async def search_jobs(
-    query: Optional[str] = Query(None, description="Comma/slash-separated role/skill keywords"),
+    query: Optional[str] = Query(None, description="Boolean or comma/slash-separated role/skill keywords"),
     exclude: Optional[str] = Query(None, description="Comma-separated title keywords to exclude"),
+    skills: Optional[str] = Query(None, description="Comma-separated required skills (e.g. 'Python,FastAPI')"),
+    department: Optional[str] = Query(None, description="Comma-separated department/function filter"),
     location: Optional[str] = None,
+    country: Optional[str] = None,
     company: Optional[str] = None,
+    exclude_companies: Optional[str] = Query(None, description="Comma-separated company names to exclude"),
     industry: Optional[str] = None,
     ats_type: Optional[str] = None,
     tier: Optional[int] = Query(None, ge=1, le=3),
@@ -100,25 +129,35 @@ async def search_jobs(
     work_mode: Optional[str] = Query(None, description="Work mode: remote, hybrid, onsite, all"),
     job_type: Optional[str] = None,
     experience_level: Optional[str] = Query(None, description="Experience level: fresher (0-1), junior, mid, senior, lead, all"),
+    min_yoe: Optional[int] = Query(None, ge=0),
+    max_yoe: Optional[int] = Query(None, ge=0),
+    visa_sponsored: Optional[bool] = None,
     min_salary_inr: Optional[int] = Query(None, ge=0),
     min_salary_lpa: Optional[float] = Query(None, ge=0, description="Minimum annual salary in LPA (converted to INR)"),
     posted_after: Optional[str] = Query(None, description="ISO date/datetime or relative like '24h', '7d'"),
     posted_within_hours: Optional[int] = Query(None, ge=1, description="Only jobs posted within last N hours"),
+    posted_within_days: Optional[int] = Query(None, ge=1, description="Only jobs posted within last N days"),
     max_companies: Optional[int] = Query(None, ge=1, le=500, description="Cap number of companies scanned in live mode"),
-    sort_by: Optional[str] = Query(None, description="Sort order: recent (default) or salary_desc"),
+    sort_by: Optional[str] = Query(None, description="Sort order: relevance, recent, or salary_desc"),
     live: bool = Query(False, description="Set true to sweep live ATS endpoints instead of synced DB"),
     limit: int = Query(25, ge=1, le=100),
 ):
-    """Search for matching jobs in the synced store (instant) or live across company portals."""
+    """Search for matching jobs in the synced store (instant FTS5) or live across company portals."""
     eff_min_salary = min_salary_inr
     if eff_min_salary is None and min_salary_lpa is not None:
         eff_min_salary = int(min_salary_lpa * 100000)
 
+    is_bool = bool(query and any(op in query for op in (" OR ", " AND ", " NOT ", '"', "(", " -")))
     flt = JobFilter(
-        keywords=split_query_terms(query),
+        raw_query=query if is_bool else None,
+        keywords=None if is_bool else split_query_terms(query),
         exclude_keywords=split_query_terms(exclude),
+        skills=split_query_terms(skills),
+        department=split_query_terms(department),
         locations=split_query_terms(location),
+        country=normalize_filter_value(country),
         companies=[c.strip() for c in company.split(",") if c.strip()] if company else None,
+        exclude_companies=[c.strip() for c in exclude_companies.split(",") if c.strip()] if exclude_companies else None,
         industry=normalize_filter_value(industry),
         tier=tier,
         ats_type=normalize_filter_value(ats_type),
@@ -126,9 +165,13 @@ async def search_jobs(
         work_mode=normalize_filter_value(work_mode),
         job_type=normalize_filter_value(job_type),
         experience_level=normalize_filter_value(experience_level),
+        min_yoe=min_yoe,
+        max_yoe=max_yoe,
+        visa_sponsored=visa_sponsored,
         min_salary_inr=eff_min_salary,
         posted_after=posted_after,
         posted_within_hours=posted_within_hours,
+        posted_within_days=posted_within_days,
         max_companies=max_companies,
     )
 
@@ -142,6 +185,50 @@ async def search_jobs(
 
     rows = store.query_jobs(job_filter=flt, status="live", limit=limit, sort_by=sort_by)
     return {"query": query, "mode": "synced_db", "count": len(rows), "jobs": rows}
+
+
+@app.post("/search/nl")
+async def search_jobs_natural_language(
+    payload: dict = Body(..., examples=[{"prompt": "remote backend python roles in fintech 0-2 yoe paying >15 LPA", "live": False, "limit": 25}]),
+):
+    """Translate a natural-language prompt into a structured JobFilter and execute search."""
+    prompt = str(payload.get("prompt") or "").strip()
+    if not prompt:
+        raise HTTPException(status_code=400, detail="'prompt' is required")
+    live = bool(payload.get("live", False))
+    limit = min(max(int(payload.get("limit", 25)), 1), 100)
+    use_llm = bool(payload.get("use_llm", False))
+
+    flt = parse_nl_query(prompt, use_llm=use_llm)
+    if live:
+        flt.max_companies = int(payload.get("max_companies", 25))
+        jobs = [j.to_dict() for j in await scraper.search_companies_async(job_filter=flt, limit=limit)]
+        mode = "live"
+    else:
+        jobs = store.query_jobs(job_filter=flt, status="live", limit=limit)
+        mode = "synced_db"
+
+    return {
+        "prompt": prompt,
+        "mode": mode,
+        "parsed_filter": {
+            "keywords": flt.keywords,
+            "skills": flt.skills,
+            "locations": flt.locations,
+            "industry": flt.industry,
+            "work_mode": flt.work_mode,
+            "job_type": flt.job_type,
+            "experience_level": flt.experience_level,
+            "min_yoe": flt.min_yoe,
+            "max_yoe": flt.max_yoe,
+            "visa_sponsored": flt.visa_sponsored,
+            "min_salary_inr": flt.min_salary_inr,
+            "posted_within_hours": flt.posted_within_hours,
+            "posted_within_days": flt.posted_within_days,
+        },
+        "count": len(jobs),
+        "jobs": jobs,
+    }
 
 
 @app.post("/sync")
