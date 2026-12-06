@@ -16,19 +16,21 @@ def jaccard_score(set1: Set[str], set2: Set[str]) -> float:
 def deduplicate_jobs(jobs: List[JobListing], threshold: float = 0.75) -> List[JobListing]:
     """
     Groups and clusters duplicate job postings using Jaccard token similarity
-    over title, company, and location.
+    bucketed by company for O(N * k) scaling.
     """
-    pool: List[tuple[JobListing, Set[str]]] = []
-    
+    buckets: Dict[str, List[tuple[JobListing, Set[str]]]] = {}
+
     for job in jobs:
         tokens = tokenize(f"{job.title} {job.company} {job.location}")
+        bucket_key = (job.company or "").strip().lower()
+        pool = buckets.setdefault(bucket_key, [])
         matched_group = None
         for cand, cand_tokens in pool:
             if jaccard_score(tokens, cand_tokens) >= threshold:
                 matched_group = cand.dedup_group_id or cand.id
                 cand.dedup_group_id = matched_group
                 break
-        
+
         job.dedup_group_id = matched_group or str(uuid.uuid4())
         pool.append((job, tokens))
 

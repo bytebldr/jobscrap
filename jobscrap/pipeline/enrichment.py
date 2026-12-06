@@ -1,9 +1,12 @@
 """Ingestion-Time Job Enrichment: Skills, YoE, Visa Sponsorship, Country, and Summary."""
 
 import json
+import logging
 import os
 import re
 from typing import Any, List, Optional, Tuple
+
+logger = logging.getLogger("jobscrap.enrichment")
 
 _SKILL_PATTERNS: List[Tuple[str, str]] = [
     ("Python", r"\bpython\b"),
@@ -12,8 +15,8 @@ _SKILL_PATTERNS: List[Tuple[str, str]] = [
     ("TypeScript", r"\b(?:typescript|ts)\b"),
     ("Go", r"\b(?:golang|go\s+programming|go\s+developer)\b"),
     ("Rust", r"\brust\b"),
-    ("C++", r"(?:c\+\+|cpp)"),
-    ("C#", r"(?:c#|\.net|dotnet)"),
+    ("C++", r"(?:(?<!\w)c\+\+(?!\w)|\bcpp\b)"),
+    ("C#", r"(?:(?<!\w)c#(?!\w)|(?<!\w)\.net\b|\bdotnet\b)"),
     ("SQL", r"\b(?:sql|postgresql|postgres|mysql|sqlite|mssql)\b"),
     ("NoSQL", r"\b(?:mongodb|dynamodb|redis|cassandra|elasticsearch)\b"),
     ("React", r"\b(?:react|reactjs|react\.js|next\.js|nextjs)\b"),
@@ -121,7 +124,9 @@ def extract_visa_sponsorship(description: str = "") -> Optional[bool]:
     if not desc_l:
         return None
     if re.search(
-        r"(?:no|not|unable to|cannot|without)\s+(?:provide\s+)?(?:visa\s+)?sponsor|do not sponsor|does not sponsor",
+        r"(?:no|not|unable to|cannot|without)\s+(?:provide\s+)?(?:visa\s+)?sponsor|"
+        r"do not sponsor|does not sponsor|"
+        r"(?:visa\s+)?sponsor(?:ship)?\s+(?:is\s+)?not\s+(?:available|provided|offered|supported)",
         desc_l,
     ):
         return False
@@ -136,7 +141,7 @@ def extract_country(location: str = "") -> Optional[str]:
     if not loc_l:
         return None
     for country, terms in _COUNTRY_PATTERNS:
-        if any(re.search(rf"\b{re.escape(t)}\b", loc_l) for t in terms):
+        if any(re.search(rf"(?<!\w){re.escape(t)}(?!\w)", loc_l) for t in terms):
             return country
     if "remote" in loc_l:
         return "Remote"
@@ -192,7 +197,7 @@ def _enrich_with_gemini_fallback(job: Any) -> None:
             f"Title: {job.title}\nLocation: {job.location}\nDescription: {(job.description or '')[:1200]}"
         )
         resp = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
-        raw = re.sub(r"^```json\s*|\s*```$", "", (resp.text or "").strip())
+        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", (resp.text or "").strip())
         data = json.loads(raw)
         if not job.skills and isinstance(data.get("skills"), list):
             job.skills = [str(s) for s in data["skills"][:12]]
@@ -202,5 +207,5 @@ def _enrich_with_gemini_fallback(job: Any) -> None:
             job.max_yoe = data["max_yoe"]
         if job.visa_sponsored is None and isinstance(data.get("visa_sponsored"), bool):
             job.visa_sponsored = data["visa_sponsored"]
-    except Exception:
-        pass
+    except Exception as err:
+        logger.debug(f"Gemini enrichment fallback skipped: {err}")

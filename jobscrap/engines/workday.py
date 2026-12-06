@@ -9,7 +9,7 @@ from jobscrap.engines.base import BaseCareerEngine
 logger = logging.getLogger("jobscrap.engines.workday")
 
 PAGE_SIZE = 20
-MAX_PAGES = 10
+MAX_PAGES = 100
 
 
 class WorkdayEngine(BaseCareerEngine):
@@ -65,19 +65,15 @@ class WorkdayEngine(BaseCareerEngine):
 
         for _ in range(MAX_PAGES):
             payload = {"appliedFacets": {}, "limit": PAGE_SIZE, "offset": offset, "searchText": ""}
-            try:
-                resp = self.session.post_sync(endpoint, headers=headers, json=payload)
-                data = resp.json()
-                postings = data.get("jobPostings", [])
-                if not postings:
-                    break
-                all_jobs.extend(self._parse_job(p, company, base, site) for p in postings)
-                total = int(data.get("total") or len(postings))
-                offset += len(postings)
-                if offset >= total or len(postings) < PAGE_SIZE:
-                    break
-            except Exception as err:
-                logger.warning(f"Workday fetch failed for {company.name} at offset={offset}: {err}")
+            resp = self.session.post_sync(endpoint, headers=headers, json=payload)
+            data = resp.json() or {}
+            postings = data.get("jobPostings") or []
+            if not postings:
+                break
+            all_jobs.extend(self._parse_job(p, company, base, site) for p in postings)
+            total = int(data.get("total") or len(postings))
+            offset += len(postings)
+            if offset >= total or len(postings) < PAGE_SIZE:
                 break
 
         return all_jobs
@@ -90,19 +86,15 @@ class WorkdayEngine(BaseCareerEngine):
 
         for _ in range(MAX_PAGES):
             payload = {"appliedFacets": {}, "limit": PAGE_SIZE, "offset": offset, "searchText": ""}
-            try:
-                resp = await self.session.post_async(endpoint, headers=headers, json=payload)
-                data = resp.json()
-                postings = data.get("jobPostings", [])
-                if not postings:
-                    break
-                all_jobs.extend(self._parse_job(p, company, base, site) for p in postings)
-                total = int(data.get("total") or len(postings))
-                offset += len(postings)
-                if offset >= total or len(postings) < PAGE_SIZE:
-                    break
-            except Exception as err:
-                logger.warning(f"Async Workday fetch failed for {company.name} at offset={offset}: {err}")
+            resp = await self.session.post_async(endpoint, headers=headers, json=payload)
+            data = resp.json() or {}
+            postings = data.get("jobPostings") or []
+            if not postings:
+                break
+            all_jobs.extend(self._parse_job(p, company, base, site) for p in postings)
+            total = int(data.get("total") or len(postings))
+            offset += len(postings)
+            if offset >= total or len(postings) < PAGE_SIZE:
                 break
 
         return all_jobs

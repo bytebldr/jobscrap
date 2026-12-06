@@ -20,8 +20,6 @@ _LOCATION_ALIAS_GROUPS = (
     ("hyderabad", "hyd"),
 )
 
-_ROLE_FILLERS = frozenset({"specialist", "executive", "associate", "representative"})
-
 _EXP_ALIASES = {
     "0": "fresher",
     "0-1": "fresher",
@@ -71,6 +69,24 @@ def split_query_terms(raw: Optional[str]) -> Optional[List[str]]:
     return parts or None
 
 
+def coerce_department(value: Any) -> Optional[str]:
+    """Safely normalize ATS department values (str, list, dict, or None) into Optional[str]."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value.strip() or None
+    if isinstance(value, list):
+        parts = [coerce_department(v) for v in value]
+        joined = ", ".join(p for p in parts if p)
+        return joined or None
+    if isinstance(value, dict):
+        for k in ("name", "label", "title", "Department_Name"):
+            if value.get(k):
+                return str(value[k]).strip() or None
+        return None
+    return str(value).strip() or None
+
+
 def normalize_filter_value(value: Optional[str]) -> Optional[str]:
     """Treat empty strings and 'all' UI sentinels as None."""
     if not value:
@@ -110,6 +126,15 @@ def infer_experience_level(title: str, description: str = "", job_type: str = "f
     ):
         return "fresher"
 
+    range_m = re.search(r"\b(\d{1,2})\s*[-–to]+\s*(\d{1,2})\s*(?:years?|yrs?)\b", desc_l)
+    if range_m:
+        lo = int(range_m.group(1))
+        if lo <= 1:
+            return "fresher"
+        if lo <= 4:
+            return "mid"
+        return "senior"
+
     if re.search(r"\b([5-9]|1\d)\+?\s*(?:years?|yrs?)\b", desc_l):
         return "senior"
 
@@ -121,14 +146,16 @@ def expand_location_aliases(location: str) -> List[str]:
     loc_l = location.strip().lower()
     if not loc_l or loc_l in ("all", "any"):
         return []
+    aliases: List[str] = []
     for group in _LOCATION_ALIAS_GROUPS:
-        if any(alias == loc_l or alias in loc_l for alias in group):
-            return list(group)
-    # Handle UI labels like "Pune, Maharashtra" or "India (Remote)"
-    aliases = [location.strip()]
-    city_part = re.sub(r"\([^)]*\)", "", location).split(",")[0].strip()
-    if city_part and city_part.lower() != loc_l:
-        aliases.append(city_part)
+        if any(re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", loc_l) for alias in group):
+            aliases = list(group)
+            break
+    if not aliases:
+        aliases = [location.strip()]
+        city_part = re.sub(r"\([^)]*\)", "", location).split(",")[0].strip()
+        if city_part and city_part.lower() != loc_l:
+            aliases.append(city_part)
     if "remote" in loc_l and "remote" not in [a.lower() for a in aliases]:
         aliases.append("remote")
     return aliases
@@ -238,6 +265,7 @@ class JobListing:
 
         if not self.id:
             self.id = str(uuid.uuid4())
+        self.department = coerce_department(self.department)
         enrich_job(self)
         if not self.experience_level:
             self.experience_level = infer_experience_level(self.title, self.description, self.job_type)
@@ -296,6 +324,14 @@ class JobFilter:
         return None
 
     def matches_company(self, company: CompanyProfile) -> bool:
+        if self.companies:
+            comp_name_l = company.name.lower()
+            comp_id_l = company.id.lower()
+            if not any(
+                c.strip().lower() in comp_name_l or c.strip().lower() == comp_id_l
+                for c in self.companies if c.strip()
+            ):
+                return False
         if self.exclude_companies:
             comp_name_l = company.name.lower()
             comp_id_l = company.id.lower()
@@ -317,11 +353,16 @@ class JobFilter:
 
     def matches_job(self, job: JobListing) -> bool:
         title_l = job.title.lower()
-        dept_l = (job.department or "").lower()
+        dept_l = (coerce_department(job.department) or "").lower()
         desc_l = (job.description or "").lower()
         skills_l = " ".join(job.skills or []).lower()
         searchable = f"{title_l} {dept_l}"
         combined = f"{searchable} {skills_l} {desc_l}"
+
+        if self.companies:
+            comp_l = job.company.lower()
+            if not any(c.strip().lower() in comp_l for c in self.companies if c.strip()):
+                return False
 
         if self.exclude_companies:
             comp_l = job.company.lower()
@@ -348,8 +389,8 @@ class JobFilter:
                     return False
 
         if self.department:
-            depts = self.department if isinstance(self.department, list) else split_multi_values(self.department)
-            if depts and not any(d.lower() in dept_l or d.lower() in title_l for d in depts):
+            depts = split_multi_values(self.department)
+            if depts and not any(d in dept_l or d in title_l for d in depts):
                 return False
 
         if self.locations:
@@ -369,9 +410,9 @@ class JobFilter:
 
         wms = split_multi_values(self.work_mode)
         if wms:
-            combined_wm = f"{title_l} {job.location.lower()} {desc_l}"
+            combined_wm = f"{title_l} {job.location.lower()}"
             is_rem = job.is_remote or "remote" in combined_wm or "wfh" in combined_wm or "work from home" in combined_wm
-            is_hyb = "hybrid" in combined_wm
+            is_hyb = "hybrid" in combined_wm or bool(re.search(r"\bhybrid\b", desc_l))
             job_wm = "remote" if is_rem else ("hybrid" if is_hyb else "onsite")
             if job_wm not in wms:
                 return False

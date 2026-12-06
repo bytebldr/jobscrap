@@ -72,15 +72,15 @@ def parse_nl_query(text: str, use_llm: bool = False) -> JobFilter:
     if sal_m:
         min_salary_inr = int(float(sal_m.group(1)) * 100000)
 
-    # 5. Freshness (last 24h / 7 days)
+    # 5. Freshness (last 24h / 7 days — avoid matching '3d artist')
     posted_within_hours: Optional[int] = None
     posted_within_days: Optional[int] = None
     hr_m = re.search(r"\b(\d+)\s*(?:h|hr|hrs|hours?)\b", lower)
-    day_m = re.search(r"\b(\d+)\s*(?:d|days?)\b", lower)
+    day_m = re.search(r"(?:\b(?:last|past|within)\s+)?(\d+)\s*(?:days?)\b|\b(?:last|past|within)\s+(\d+)\s*d\b", lower)
     if hr_m:
         posted_within_hours = int(hr_m.group(1))
     elif day_m:
-        posted_within_days = int(day_m.group(1))
+        posted_within_days = int(day_m.group(1) or day_m.group(2))
 
     # 6. Visa sponsorship
     visa_sponsored: Optional[bool] = None
@@ -90,17 +90,22 @@ def parse_nl_query(text: str, use_llm: bool = False) -> JobFilter:
     # 7. Locations
     locations = [loc for loc in _NL_LOCATIONS if re.search(rf"\b{re.escape(loc)}\b", lower)]
 
-    # 8. Industry
+    # 8. Industry (avoid hijacking 'ai engineer' / 'ml engineer' as industry filter)
     industry: Optional[str] = None
     for bucket in CANONICAL_INDUSTRIES:
         if bucket.lower() in lower:
             industry = bucket
             break
     if not industry:
-        for kw in ("fintech", "ai", "ml", "saas", "healthtech", "edtech", "cybersecurity", "ecommerce", "e-commerce"):
+        for kw in ("fintech", "saas", "healthtech", "edtech", "cybersecurity", "ecommerce", "e-commerce"):
             if re.search(rf"\b{re.escape(kw)}\b", lower):
                 industry = kw
                 break
+        if not industry:
+            for kw in ("ai", "ml"):
+                if re.search(rf"\bin\s+{kw}\b", lower):
+                    industry = kw
+                    break
 
     # 9. Skills
     skills = [label for label, pat in _SKILL_PATTERNS if re.search(pat, lower)]
@@ -118,14 +123,17 @@ def parse_nl_query(text: str, use_llm: bool = False) -> JobFilter:
         stripped = re.sub(rf"\b{re.escape(loc)}\b", " ", stripped)
     if industry:
         stripped = re.sub(rf"\b{re.escape(industry.lower())}\b", " ", stripped)
+    for sk in skills:
+        stripped = re.sub(rf"(?<!\w){re.escape(sk.lower())}(?!\w)", " ", stripped)
 
     role_tokens = [
         tok for tok in re.findall(r"[a-z0-9+#.-]+", stripped)
         if tok not in _STOP_WORDS and len(tok) >= 2
     ]
+    core_query = " ".join(role_tokens) if role_tokens else None
 
     flt = JobFilter(
-        keywords=role_tokens or None,
+        keywords=[core_query] if core_query else None,
         skills=skills or None,
         locations=locations or None,
         industry=industry,
@@ -155,10 +163,24 @@ def _enhance_nl_with_gemini(raw: str, flt: JobFilter) -> None:
             f"job_type, experience_level, min_yoe int, max_yoe int, min_salary_inr int) from: {raw}"
         )
         resp = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
-        data = json.loads(re.sub(r"^```json\s*|\s*```$", "", (resp.text or "").strip()))
+        data = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", (resp.text or "").strip()))
         if not flt.keywords and data.get("keywords"):
             flt.keywords = data["keywords"]
         if not flt.locations and data.get("locations"):
             flt.locations = data["locations"]
+        if not flt.industry and data.get("industry"):
+            flt.industry = data["industry"]
+        if not flt.work_mode and data.get("work_mode"):
+            flt.work_mode = data["work_mode"]
+        if not flt.job_type and data.get("job_type"):
+            flt.job_type = data["job_type"]
+        if not flt.experience_level and data.get("experience_level"):
+            flt.experience_level = data["experience_level"]
+        if flt.min_yoe is None and isinstance(data.get("min_yoe"), int):
+            flt.min_yoe = data["min_yoe"]
+        if flt.max_yoe is None and isinstance(data.get("max_yoe"), int):
+            flt.max_yoe = data["max_yoe"]
+        if flt.min_salary_inr is None and isinstance(data.get("min_salary_inr"), int):
+            flt.min_salary_inr = data["min_salary_inr"]
     except Exception:
         pass

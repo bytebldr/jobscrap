@@ -15,7 +15,11 @@ class JobScrapConfig:
         "Chrome/124.0.0.0 Safari/537.36"
     )
     impersonate_browser: str = "chrome124"
+    impersonate_profiles: List[str] = field(default_factory=lambda: ["chrome124", "chrome120", "safari17_0"])
     proxy: Optional[str] = field(default_factory=lambda: os.getenv("JOBSCRAP_PROXY"))
+    proxy_pool: List[str] = field(default_factory=lambda: [
+        p.strip() for p in os.getenv("JOBSCRAP_PROXY_POOL", "").split(",") if p.strip()
+    ])
     enabled_engines: List[str] = field(default_factory=lambda: [
         "greenhouse", "lever", "ashby", "smartrecruiters", "workday",
         "workable", "bamboohr", "rippling", "dover", "darwinbox", "zohorecruit", "custom",

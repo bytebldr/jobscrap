@@ -38,30 +38,25 @@ class JobScraper:
         self.resolver = CompanyResolver(catalog=self.catalog, config=self.config)
         self.store = store or JobStore()
 
-    def get_company_jobs(self, target: str) -> List[JobListing]:
-        """Fetch all live jobs directly from a company's official career portal."""
+    def get_company_jobs(self, target: str, persist: bool = True) -> List[JobListing]:
+        """Fetch all live jobs directly from a company's official career portal (and cache in store)."""
         profile = self.resolver.resolve(target)
         engine = get_engine(profile.ats_type, config=self.config)
-        return engine.fetch_jobs(profile)
+        jobs = engine.fetch_jobs(profile)
+        if persist:
+            self.store.sync_company_jobs(profile.id, jobs)
+        return jobs
 
-    async def get_company_jobs_async(self, target: str) -> List[JobListing]:
-        """Asynchronously fetch all live jobs directly from a company's official career portal."""
+    async def get_company_jobs_async(self, target: str, persist: bool = True) -> List[JobListing]:
+        """Asynchronously fetch all live jobs directly from a company's official career portal (and cache in store)."""
         profile = await self.resolver.resolve_async(target)
         engine = get_engine(profile.ats_type, config=self.config)
-        return await engine.fetch_jobs_async(profile)
+        jobs = await engine.fetch_jobs_async(profile)
+        if persist:
+            await asyncio.to_thread(self.store.sync_company_jobs, profile.id, jobs)
+        return jobs
 
-    def _select_target_companies(self, job_filter: Optional[JobFilter]) -> List[CompanyProfile]:
-        """Resolve and pre-filter target companies with supported ATS engines."""
-        if job_filter and job_filter.companies:
-            candidates: List[CompanyProfile] = []
-            for c in job_filter.companies:
-                try:
-                    candidates.append(self.resolver.resolve(c))
-                except Exception as e:
-                    logger.warning(f"Could not resolve target company '{c}': {e}")
-        else:
-            candidates = self.catalog.all()
-
+    def _finalize_targets(self, candidates: List[CompanyProfile], job_filter: Optional[JobFilter]) -> List[CompanyProfile]:
         targets: List[CompanyProfile] = []
         for comp in candidates:
             if not is_supported(comp.ats_type):
@@ -92,21 +87,50 @@ class JobScraper:
 
         return targets
 
+    def _select_target_companies(self, job_filter: Optional[JobFilter]) -> List[CompanyProfile]:
+        """Resolve and pre-filter target companies with supported ATS engines."""
+        if job_filter and job_filter.companies:
+            candidates: List[CompanyProfile] = []
+            for c in job_filter.companies:
+                try:
+                    candidates.append(self.resolver.resolve(c))
+                except Exception as e:
+                    logger.warning(f"Could not resolve target company '{c}': {e}")
+        else:
+            candidates = self.catalog.all()
+        return self._finalize_targets(candidates, job_filter)
+
+    async def _select_target_companies_async(self, job_filter: Optional[JobFilter]) -> List[CompanyProfile]:
+        """Non-blocking async target company selection."""
+        if job_filter and job_filter.companies:
+            candidates: List[CompanyProfile] = []
+            for c in job_filter.companies:
+                try:
+                    candidates.append(await self.resolver.resolve_async(c))
+                except Exception as e:
+                    logger.warning(f"Could not resolve target company '{c}': {e}")
+        else:
+            candidates = self.catalog.all()
+        return self._finalize_targets(candidates, job_filter)
+
     async def sync_jobs_async(
         self,
         job_filter: Optional[JobFilter] = None,
         concurrency: int = 16,
         persist: bool = True,
         limit: Optional[int] = None,
+        freshness_ttl_seconds: Optional[int] = None,
     ) -> SyncResult:
         """
         Sweep matching companies in parallel, filter openings, persist state to JobStore,
         and identify newly opened vs closed jobs.
         """
         flt = job_filter or JobFilter()
-        targets = self._select_target_companies(flt)
-        sem = asyncio.Semaphore(concurrency)
+        targets = await self._select_target_companies_async(flt)
+        if freshness_ttl_seconds is not None:
+            targets = [t for t in targets if not self.store.should_skip_sync(t.id, freshness_ttl_seconds)]
 
+        sem = asyncio.Semaphore(concurrency)
         total_fetched = 0
         companies_failed = 0
         closed_total = 0
@@ -128,15 +152,26 @@ class JobScraper:
                 comp = targets[idx]
                 if isinstance(res, Exception):
                     companies_failed += 1
-                    errors[comp.id] = str(res)
-                    logger.debug(f"Sync failed for {comp.name}: {res}")
+                    err_str = str(res)
+                    errors[comp.id] = err_str
+                    logger.debug(f"Sync failed for {comp.name}: {err_str}")
+                    if persist:
+                        await asyncio.to_thread(self.store.update_sync_state, comp.id, failed=True, error=err_str)
+                    # Self-heal ATS migrations on 404/410
+                    if comp.domain and ("HTTP 404" in err_str or "HTTP 410" in err_str):
+                        try:
+                            re_prof = await self.resolver.resolve_async(comp.domain)
+                            if re_prof.ats_type != comp.ats_type or re_prof.ats_identifier != comp.ats_identifier:
+                                self.catalog.add(re_prof, persist=True)
+                        except Exception:
+                            pass
                     continue
 
                 _, jobs = res
                 total_fetched += len(jobs)
 
                 if persist:
-                    new_for_comp, closed_cnt = self.store.sync_company_jobs(comp.id, jobs)
+                    new_for_comp, closed_cnt = await asyncio.to_thread(self.store.sync_company_jobs, comp.id, jobs)
                     closed_total += closed_cnt
                     new_ids = {j.id for j in new_for_comp}
                 else:
@@ -198,6 +233,9 @@ class JobScraper:
         while max_cycles is None or cycle < max_cycles:
             cycle += 1
             for t in tiers:
+                # Tier 1 runs every cycle, Tier 2 every 2nd, Tier 3 every 4th
+                if base_flt.tier is None and ((t == 2 and cycle % 2 != 0) or (t == 3 and cycle % 4 != 0)):
+                    continue
                 tier_flt = JobFilter(
                     companies=base_flt.companies,
                     exclude_companies=base_flt.exclude_companies,
@@ -241,7 +279,7 @@ class JobScraper:
         result = await self.sync_jobs_async(
             job_filter=flt,
             concurrency=concurrency,
-            persist=False,
+            persist=True,
             limit=limit,
         )
         return result.all_matched_jobs
@@ -345,47 +383,7 @@ class JobScraper:
     def find(
         self,
         query: Optional[Union[str, List[str]]] = None,
-        *,
-        exclude: Optional[Union[str, List[str]]] = None,
-        location: Optional[Union[str, List[str]]] = None,
-        company: Optional[Union[str, List[str]]] = None,
-        industry: Optional[str] = None,
-        tier: Optional[int] = None,
-        ats: Optional[str] = None,
-        remote: Optional[bool] = None,
-        work_mode: Optional[str] = None,
-        job_type: Optional[str] = None,
-        experience_level: Optional[str] = None,
-        min_salary_inr: Optional[int] = None,
-        posted_after: Optional[str] = None,
-        posted_within_hours: Optional[int] = None,
-        only_new: bool = False,
-        persist: bool = False,
-        max_companies: Optional[int] = None,
-        limit: int = 50,
-        concurrency: int = 16,
+        **kwargs,
     ) -> List[JobListing]:
         """Simplified synchronous job search/sync for embedding in other apps."""
-        return asyncio.run(
-            self.find_async(
-                query=query,
-                exclude=exclude,
-                location=location,
-                company=company,
-                industry=industry,
-                tier=tier,
-                ats=ats,
-                remote=remote,
-                work_mode=work_mode,
-                job_type=job_type,
-                experience_level=experience_level,
-                min_salary_inr=min_salary_inr,
-                posted_after=posted_after,
-                posted_within_hours=posted_within_hours,
-                only_new=only_new,
-                persist=persist,
-                max_companies=max_companies,
-                limit=limit,
-                concurrency=concurrency,
-            )
-        )
+        return asyncio.run(self.find_async(query=query, **kwargs))

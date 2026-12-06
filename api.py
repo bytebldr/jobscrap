@@ -1,9 +1,12 @@
 """JobScrap Direct-to-Company REST API."""
 
+import asyncio
 import csv
 import io
+import os
+import threading
 from typing import Optional
-from fastapi import BackgroundTasks, Body, FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, Body, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
@@ -20,10 +23,12 @@ app = FastAPI(
     version="0.5.0",
 )
 
+_CORS_ORIGINS = [o.strip() for o in os.getenv("JOBSCRAP_CORS_ORIGINS", "*").split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_CORS_ORIGINS,
+    allow_credentials=_CORS_ORIGINS != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -31,6 +36,20 @@ app.add_middleware(
 catalog = CompanyCatalog()
 store = JobStore()
 scraper = JobScraper(catalog=catalog, store=store)
+_SYNC_LOCK = threading.Lock()
+_SYNC_ACTIVE = False
+
+
+def _require_api_key(x_api_key: Optional[str]) -> None:
+    expected = os.getenv("JOBSCRAP_API_KEY")
+    if expected and x_api_key != expected:
+        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
+
+
+def _matching_company_ids(flt: JobFilter) -> Optional[list]:
+    if not (flt.industry or flt.tier is not None or flt.exclude_companies):
+        return None
+    return [c.id for c in catalog.all() if flt.matches_company(c)]
 
 
 @app.get("/health")
@@ -139,8 +158,10 @@ async def search_jobs(
     posted_within_days: Optional[int] = Query(None, ge=1, description="Only jobs posted within last N days"),
     max_companies: Optional[int] = Query(None, ge=1, le=500, description="Cap number of companies scanned in live mode"),
     sort_by: Optional[str] = Query(None, description="Sort order: relevance, recent, or salary_desc"),
+    collapse_duplicates: bool = Query(False, description="Collapse duplicate postings by dedup_group_id"),
     live: bool = Query(False, description="Set true to sweep live ATS endpoints instead of synced DB"),
     limit: int = Query(25, ge=1, le=100),
+    x_api_key: Optional[str] = Header(None),
 ):
     """Search for matching jobs in the synced store (instant FTS5) or live across company portals."""
     eff_min_salary = min_salary_inr
@@ -176,6 +197,7 @@ async def search_jobs(
     )
 
     if live:
+        _require_api_key(x_api_key)
         jobs = await scraper.search_companies_async(job_filter=flt, limit=limit)
         if (sort_by or "").lower() == "salary_desc":
             jobs.sort(key=lambda j: (j.max_salary_inr or j.min_salary_inr or 0, j.posted_date or ""), reverse=True)
@@ -183,7 +205,16 @@ async def search_jobs(
             jobs.sort(key=lambda j: j.posted_date or j.scraped_at or "", reverse=True)
         return {"query": query, "mode": "live", "count": len(jobs), "jobs": [j.to_dict() for j in jobs]}
 
-    rows = store.query_jobs(job_filter=flt, status="live", limit=limit, sort_by=sort_by)
+    matching_ids = _matching_company_ids(flt)
+    rows = await asyncio.to_thread(
+        store.query_jobs,
+        job_filter=flt,
+        status="live",
+        limit=limit,
+        sort_by=sort_by,
+        matching_company_ids=matching_ids,
+        collapse_duplicates=collapse_duplicates,
+    )
     return {"query": query, "mode": "synced_db", "count": len(rows), "jobs": rows}
 
 
@@ -205,7 +236,14 @@ async def search_jobs_natural_language(
         jobs = [j.to_dict() for j in await scraper.search_companies_async(job_filter=flt, limit=limit)]
         mode = "live"
     else:
-        jobs = store.query_jobs(job_filter=flt, status="live", limit=limit)
+        matching_ids = _matching_company_ids(flt)
+        jobs = await asyncio.to_thread(
+            store.query_jobs,
+            job_filter=flt,
+            status="live",
+            limit=limit,
+            matching_company_ids=matching_ids,
+        )
         mode = "synced_db"
 
     return {
@@ -231,6 +269,47 @@ async def search_jobs_natural_language(
     }
 
 
+@app.get("/pulse")
+async def get_hiring_pulse(
+    days: int = Query(7, ge=1, le=90),
+    limit: int = Query(20, ge=1, le=100),
+):
+    """Return company hiring velocity (newly opened vs closed roles)."""
+    pulse = await asyncio.to_thread(store.hiring_velocity, days=days, limit=limit)
+    return {"days": days, "count": len(pulse), "companies": pulse}
+
+
+@app.get("/export/jobs")
+async def export_jobs(
+    format: str = Query("json", pattern="^(json|csv)$"),
+    limit: int = Query(1000, ge=1, le=10000),
+):
+    """Export live synced jobs as JSON or CSV snapshot."""
+    rows = await asyncio.to_thread(store.query_jobs, status="live", limit=limit)
+    if format == "csv":
+        output = io.StringIO()
+        if rows:
+            flat_rows = [{**r, "skills": ",".join(r.get("skills") or [])} for r in rows]
+            writer = csv.DictWriter(output, fieldnames=list(flat_rows[0].keys()))
+            writer.writeheader()
+            writer.writerows(flat_rows)
+        return Response(
+            content=output.getvalue(),
+            media_type="text/csv",
+            headers={"Content-Disposition": "attachment; filename=jobs.csv"},
+        )
+    return JSONResponse(content=rows)
+
+
+def _run_guarded_sync(flt: JobFilter) -> None:
+    global _SYNC_ACTIVE
+    try:
+        scraper.sync_jobs(job_filter=flt, persist=True)
+    finally:
+        with _SYNC_LOCK:
+            _SYNC_ACTIVE = False
+
+
 @app.post("/sync")
 def trigger_sync(
     background_tasks: BackgroundTasks,
@@ -240,8 +319,16 @@ def trigger_sync(
     ats_type: Optional[str] = None,
     tier: Optional[int] = None,
     company: Optional[str] = None,
+    x_api_key: Optional[str] = Header(None),
 ):
-    """Queue an incremental sync across matching companies to discover new openings."""
+    """Queue an incremental sync across matching companies with single-flight protection."""
+    global _SYNC_ACTIVE
+    _require_api_key(x_api_key)
+    with _SYNC_LOCK:
+        if _SYNC_ACTIVE:
+            return {"status": "already_running", "message": "A sync job is already in progress."}
+        _SYNC_ACTIVE = True
+
     flt = JobFilter(
         keywords=[k.strip() for k in query.split(",") if k.strip()] if query else None,
         locations=[l.strip() for l in location.split(",") if l.strip()] if location else None,
@@ -250,7 +337,7 @@ def trigger_sync(
         ats_type=ats_type,
         tier=tier,
     )
-    background_tasks.add_task(scraper.sync_jobs, job_filter=flt, persist=True)
+    background_tasks.add_task(_run_guarded_sync, flt)
     return {"status": "queued", "message": "Incremental company job sync queued."}
 
 

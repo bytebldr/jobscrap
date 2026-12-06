@@ -46,7 +46,7 @@ def normalize_industry(raw: Optional[str]) -> str:
 
     for bucket, keywords in _INDUSTRY_RULES:
         for kw in keywords:
-            if re.search(rf"\b{re.escape(kw)}", raw_l):
+            if re.search(rf"\b{re.escape(kw)}\b", raw_l):
                 return bucket
 
     if "tech" in raw_l or "software" in raw_l or "internet" in raw_l or "digital" in raw_l:
@@ -55,9 +55,12 @@ def normalize_industry(raw: Optional[str]) -> str:
 
 
 def industry_matches(filter_value: str, raw_industry: str) -> bool:
-    """Match a filter industry against either canonical bucket or raw industry substring."""
+    """Match a filter industry against either canonical bucket or raw industry with word boundaries."""
     fv = filter_value.strip().lower()
     if not fv or fv in ("all", "any"):
         return True
     canonical = normalize_industry(raw_industry).lower()
-    return fv == canonical or fv in canonical or fv in (raw_industry or "").lower()
+    if fv == canonical:
+        return True
+    pat = rf"(?<!\w){re.escape(fv)}(?!\w)"
+    return bool(re.search(pat, canonical) or re.search(pat, (raw_industry or "").lower()))

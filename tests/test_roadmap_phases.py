@@ -191,6 +191,72 @@ class TestRoadmapPhases(unittest.TestCase):
             payload = json.loads(facets_resp["result"]["content"][0]["text"])
             self.assertIn("canonical_industries", payload)
 
+    def test_egm_audit_remediation_fixes(self):
+        from jobscrap.core.taxonomy import industry_matches
+        from jobscrap.pipeline.enrichment import extract_country, extract_visa_sponsorship
+
+        # 1. Word-boundary query & recursive-descent Boolean AST
+        self.assertFalse(parse_query("ai").matches("available positions"))
+        self.assertTrue(parse_query("(python AND go)").matches("backend python go"))
+        self.assertFalse(parse_query("(python AND go)").matches("backend python"))
+        self.assertTrue(parse_query("python OR (go AND rust)").matches("systems go rust"))
+        self.assertFalse(parse_query("NOT (intern OR junior)").matches("junior developer", title_l="junior developer"))
+
+        # 2. Taxonomy boundaries
+        self.assertNotEqual(normalize_industry("Airlines & Aviation"), "AI & ML")
+        self.assertNotEqual(normalize_industry("Events Management"), "Mobility & EV")
+        self.assertFalse(industry_matches("ai", "E-Commerce & Retail"))
+
+        # 3. Enrichment edge cases
+        self.assertFalse(extract_visa_sponsorship("Visa sponsorship is not available for this role."))
+        self.assertEqual(extract_country("San Francisco, U.S."), "United States")
+        mid_job = JobListing(
+            id="j_mid", source="greenhouse", source_type="ats", company="TestCo",
+            title="Software Engineer", location="Bengaluru", url="https://x.com/1",
+            description="2-5 years of experience in backend systems. Not a remote role.",
+        )
+        self.assertEqual(mid_job.experience_level, "mid")
+        self.assertTrue(JobFilter(work_mode="onsite").matches_job(mid_job))
+        self.assertFalse(JobFilter(work_mode="remote").matches_job(mid_job))
+
+        # 4. JobFilter.companies & non-str department coercion
+        self.assertFalse(JobFilter(companies=["OtherCo"]).matches_job(mid_job))
+        wk_job = get_engine("workable")._parse_job(
+            {"shortcode": "W1", "title": "SRE", "department": ["Platform", "Infra"], "remote": True},
+            CompanyProfile(id="acme", name="Acme", domain="acme.com", careers_url="https://acme.com"),
+            "acme",
+        )
+        self.assertEqual(wk_job.department, "Platform, Infra")
+        zh_job = get_engine("zohorecruit")._parse_job(
+            {"id": "Z1", "Posting_Title": "QA", "Remote_Job": "false", "Department_Name": {"name": "Quality"}},
+            CompanyProfile(id="acme", name="Acme", domain="acme.com", careers_url="https://acme.com"),
+            "acme",
+        )
+        self.assertFalse(zh_job.is_remote)
+        self.assertEqual(zh_job.department, "Quality")
+
+        # 5. NL search '3d artist' & 'ai engineer'
+        nl_3d = parse_nl_query("3d artist in mumbai")
+        self.assertIsNone(nl_3d.posted_within_days)
+        nl_ai = parse_nl_query("ai engineer in bengaluru")
+        self.assertIsNone(nl_ai.industry)
+
+        # 6. Store SWR, payload_hash short-circuit, hiring_velocity, and API /pulse + /export/jobs
+        with tempfile.TemporaryDirectory() as tmpdir:
+            st = JobStore(db_path=Path(tmpdir) / "swr.db")
+            new1, c1 = st.sync_company_jobs("testco", [mid_job])
+            self.assertEqual(len(new1), 1)
+            new2, c2 = st.sync_company_jobs("testco", [mid_job])
+            self.assertEqual((len(new2), c2), (0, 0))
+            self.assertTrue(st.should_skip_sync("testco", freshness_ttl_seconds=3600))
+            vel = st.hiring_velocity(days=7, limit=5)
+            self.assertEqual(vel[0]["company"], "TestCo")
+
+        client = TestClient(app)
+        self.assertEqual(client.get("/pulse").status_code, 200)
+        self.assertEqual(client.get("/export/jobs?format=csv&limit=5").status_code, 200)
+        self.assertEqual(client.get("/search?industry=FinTech&tier=1&limit=5").status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

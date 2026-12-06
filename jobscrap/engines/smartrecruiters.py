@@ -4,7 +4,7 @@ from typing import Any, Dict, List
 from jobscrap.core.models import CompanyProfile, JobListing
 from jobscrap.engines.base import BaseCareerEngine
 
-MAX_PAGES = 5
+MAX_PAGES = 20
 PAGE_SIZE = 100
 
 

@@ -1,22 +1,53 @@
-"""Zoho Recruit Public Career Portal Engine (India Mid-Market & Enterprise)."""
+"""Zoho Recruit Public Career Portal Engine (India & Global)."""
 
+import hashlib
+import html
+import re
 from typing import Any, Dict, List
-from jobscrap.core.models import CompanyProfile, JobListing
+import urllib.parse
+from jobscrap.core.models import CompanyProfile, JobListing, coerce_department
 from jobscrap.engines.base import BaseCareerEngine
+
+
+def _clean_html(raw: Any) -> str:
+    if not raw:
+        return ""
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(str(raw)))).strip()[:3000]
 
 
 class ZohoRecruitEngine(BaseCareerEngine):
     name = "zohorecruit"
 
+    def _base_domain(self, company: CompanyProfile) -> str:
+        host = urllib.parse.urlparse(company.careers_url or "").netloc.lower()
+        if "zohorecruit.com" in host:
+            return "zohorecruit.com"
+        if "zohorecruit.eu" in host:
+            return "zohorecruit.eu"
+        return "zohorecruit.in"
+
     def _parse_job(self, item: Dict[str, Any], company: CompanyProfile, slug: str) -> JobListing:
-        job_id = str(item.get("id") or "")
         title = str(item.get("Posting_Title") or item.get("Job_Opening_Name") or item.get("title") or "Untitled Opening").strip()
-        city = item.get("City") or ""
-        country = item.get("Country") or "India"
-        location = f"{city}, {country}".strip(", ") if city else str(item.get("location") or country)
-        is_remote = bool(item.get("Remote_Job")) or "remote" in location.lower() or "remote" in title.lower()
+        raw_id = str(item.get("id") or "").strip()
+        job_id = raw_id or hashlib.blake2b(title.encode(), digest_size=6).hexdigest()
+
+        city = str(item.get("City") or "").strip()
+        country = str(item.get("Country") or "").strip()
+        location = f"{city}, {country}".strip(", ") if city else str(item.get("location") or country).strip()
+
+        remote_raw = item.get("Remote_Job")
+        is_remote = (
+            remote_raw is True
+            or str(remote_raw).strip().lower() in ("true", "1", "yes")
+            or "remote" in location.lower()
+            or "remote" in title.lower()
+        )
+        if not location:
+            location = "Remote" if is_remote else "India"
+
         emp = str(item.get("Job_Type") or "").lower()
         job_type = "internship" if "intern" in emp or "intern" in title.lower() else ("contract" if "contract" in emp else "fulltime")
+        z_domain = self._base_domain(company)
 
         return JobListing(
             id=f"zoho_{company.id}_{job_id}",
@@ -25,30 +56,35 @@ class ZohoRecruitEngine(BaseCareerEngine):
             company=company.name,
             title=title,
             location=location,
-            url=str(item.get("Job_Opening_URL") or f"https://{slug}.zohorecruit.in/jobs/Careers/{job_id}"),
+            url=str(item.get("Job_Opening_URL") or f"https://{slug}.{z_domain}/jobs/Careers/{job_id}"),
+            description=_clean_html(item.get("Job_Description") or item.get("description")),
             is_remote=is_remote,
             job_type=job_type,
-            department=item.get("Department_Name") or None,
+            department=coerce_department(item.get("Department_Name")),
             posted_date=str(item.get("Date_Opened") or "") or None,
             raw_metadata={"zoho_id": job_id},
         )
 
+    def _extract_items(self, data: Any) -> List[Dict[str, Any]]:
+        if not data:
+            return []
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict):
+            items = data.get("data") or data.get("jobs") or []
+            return items if isinstance(items, list) else []
+        return []
+
     def fetch_jobs(self, company: CompanyProfile) -> List[JobListing]:
         slug = company.ats_identifier or company.id
-        url = company.api_endpoint or f"https://{slug}.zohorecruit.in/recruit/v2/public/Job_Openings"
+        z_domain = self._base_domain(company)
+        url = company.api_endpoint or f"https://{slug}.{z_domain}/recruit/v2/public/Job_Openings"
         resp = self.session.get_sync(url)
-        data = resp.json() or {}
-        items = data.get("data", data.get("jobs", [])) if isinstance(data, dict) else data
-        if not isinstance(items, list):
-            items = []
-        return [self._parse_job(j, company, slug) for j in items]
+        return [self._parse_job(j, company, slug) for j in self._extract_items(resp.json())]
 
     async def fetch_jobs_async(self, company: CompanyProfile) -> List[JobListing]:
         slug = company.ats_identifier or company.id
-        url = company.api_endpoint or f"https://{slug}.zohorecruit.in/recruit/v2/public/Job_Openings"
+        z_domain = self._base_domain(company)
+        url = company.api_endpoint or f"https://{slug}.{z_domain}/recruit/v2/public/Job_Openings"
         resp = await self.session.get_async(url)
-        data = resp.json() or {}
-        items = data.get("data", data.get("jobs", [])) if isinstance(data, dict) else data
-        if not isinstance(items, list):
-            items = []
-        return [self._parse_job(j, company, slug) for j in items]
+        return [self._parse_job(j, company, slug) for j in self._extract_items(resp.json())]

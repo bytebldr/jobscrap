@@ -1,7 +1,8 @@
 """SQLite persistence store with incremental new-job detection and filtered search."""
 
 import contextlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -48,7 +49,6 @@ class JobStore:
     def _connect(self):
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA busy_timeout=5000;")
         try:
             yield conn
@@ -58,6 +58,7 @@ class JobStore:
 
     def init_db(self) -> None:
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("""
             CREATE TABLE IF NOT EXISTS jobs (
                 id TEXT PRIMARY KEY,
@@ -141,7 +142,20 @@ class JobStore:
             END;
             """)
             conn.execute("""
-            CREATE TRIGGER IF NOT EXISTS jobs_au AFTER UPDATE ON jobs BEGIN
+            CREATE TABLE IF NOT EXISTS company_sync_state (
+                company_id TEXT PRIMARY KEY,
+                last_synced_at TEXT,
+                payload_hash TEXT,
+                etag TEXT,
+                last_modified TEXT,
+                consecutive_failures INTEGER DEFAULT 0,
+                last_error TEXT
+            );
+            """)
+
+            conn.execute("DROP TRIGGER IF EXISTS jobs_au;")
+            conn.execute("""
+            CREATE TRIGGER IF NOT EXISTS jobs_au AFTER UPDATE OF title, department, company, skills, description ON jobs BEGIN
                 INSERT INTO jobs_fts(jobs_fts, rowid, title, department, company, skills, description)
                 VALUES ('delete', old.rowid, old.title, COALESCE(old.department,''), old.company, COALESCE(old.skills,''), COALESCE(old.description,''));
                 INSERT INTO jobs_fts(rowid, title, department, company, skills, description)
@@ -162,21 +176,106 @@ class JobStore:
                 if job_cnt > 0:
                     conn.execute("INSERT INTO jobs_fts(jobs_fts) VALUES('rebuild');")
 
+    def get_sync_state(self, company_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM company_sync_state WHERE company_id = ?",
+                (company_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def update_sync_state(
+        self,
+        company_id: str,
+        *,
+        payload_hash: Optional[str] = None,
+        etag: Optional[str] = None,
+        last_modified: Optional[str] = None,
+        failed: bool = False,
+        error: Optional[str] = None,
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            if failed:
+                conn.execute(
+                    """
+                    INSERT INTO company_sync_state (company_id, last_synced_at, consecutive_failures, last_error)
+                    VALUES (?, ?, 1, ?)
+                    ON CONFLICT(company_id) DO UPDATE SET
+                        last_synced_at = excluded.last_synced_at,
+                        consecutive_failures = company_sync_state.consecutive_failures + 1,
+                        last_error = excluded.last_error
+                    """,
+                    (company_id, now, (error or "")[:500]),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO company_sync_state (company_id, last_synced_at, payload_hash, etag, last_modified, consecutive_failures, last_error)
+                    VALUES (?, ?, ?, ?, ?, 0, NULL)
+                    ON CONFLICT(company_id) DO UPDATE SET
+                        last_synced_at = excluded.last_synced_at,
+                        payload_hash = COALESCE(excluded.payload_hash, company_sync_state.payload_hash),
+                        etag = COALESCE(excluded.etag, company_sync_state.etag),
+                        last_modified = COALESCE(excluded.last_modified, company_sync_state.last_modified),
+                        consecutive_failures = 0,
+                        last_error = NULL
+                    """,
+                    (company_id, now, payload_hash, etag, last_modified),
+                )
+
+    def should_skip_sync(self, company_id: str, freshness_ttl_seconds: Optional[int] = None) -> bool:
+        """Check SWR freshness TTL or circuit-breaker backoff."""
+        st = self.get_sync_state(company_id)
+        if not st or not st.get("last_synced_at"):
+            return False
+        try:
+            last_dt = datetime.fromisoformat(st["last_synced_at"].replace("Z", "+00:00"))
+        except Exception:
+            return False
+        age = (datetime.now(timezone.utc) - last_dt).total_seconds()
+        failures = int(st.get("consecutive_failures") or 0)
+        if failures >= 3:
+            backoff = min(86400, 300 * (2 ** min(failures - 3, 6)))
+            if age < backoff:
+                return True
+        if freshness_ttl_seconds is not None and age < freshness_ttl_seconds:
+            return True
+        return False
+
     def sync_company_jobs(self, company_id: str, jobs: List[JobListing]) -> Tuple[List[JobListing], int]:
         """
         Persist fetched jobs for a company, returning (newly_seen_jobs, closed_count).
-        Any previously 'live' job for this company_id absent from `jobs` is marked 'closed'.
+        Short-circuits FTS5 trigger churn when payload hash is unchanged.
         """
         now = datetime.now(timezone.utc).isoformat()
         new_jobs: List[JobListing] = []
         current_ids = {j.id for j in jobs}
 
+        digest_src = "|".join(sorted(f"{j.id}:{j.title}:{j.location}:{len(j.description)}" for j in jobs))
+        payload_hash = hashlib.blake2b(digest_src.encode("utf-8"), digest_size=16).hexdigest()
+
         with self._connect() as conn:
+            state_row = conn.execute(
+                "SELECT payload_hash FROM company_sync_state WHERE company_id = ?",
+                (company_id,),
+            ).fetchone()
             existing_rows = conn.execute(
                 "SELECT id, status FROM jobs WHERE company_id = ?",
                 (company_id,),
             ).fetchall()
             existing_map = {r["id"]: r["status"] for r in existing_rows}
+
+            if state_row and state_row["payload_hash"] == payload_hash and set(existing_map.keys()) == current_ids:
+                conn.execute(
+                    "UPDATE jobs SET last_seen_at = ? WHERE company_id = ? AND status = 'live'",
+                    (now, company_id),
+                )
+                conn.execute(
+                    "UPDATE company_sync_state SET last_synced_at = ?, consecutive_failures = 0, last_error = NULL WHERE company_id = ?",
+                    (now, company_id),
+                )
+                return [], 0
 
             for job in jobs:
                 is_new = job.id not in existing_map
@@ -262,6 +361,19 @@ class JobStore:
                     [now, *closed_ids],
                 )
 
+            conn.execute(
+                """
+                INSERT INTO company_sync_state (company_id, last_synced_at, payload_hash, consecutive_failures, last_error)
+                VALUES (?, ?, ?, 0, NULL)
+                ON CONFLICT(company_id) DO UPDATE SET
+                    last_synced_at = excluded.last_synced_at,
+                    payload_hash = excluded.payload_hash,
+                    consecutive_failures = 0,
+                    last_error = NULL
+                """,
+                (company_id, now, payload_hash),
+            )
+
         return new_jobs, len(closed_ids)
 
     def query_jobs(
@@ -271,6 +383,8 @@ class JobStore:
         limit: int = 50,
         offset: int = 0,
         sort_by: Optional[str] = None,
+        matching_company_ids: Optional[List[str]] = None,
+        collapse_duplicates: bool = False,
     ) -> List[Dict[str, Any]]:
         """Query persisted jobs with FTS5 BM25 ranking and parameterized SQL filters."""
         placeholders = ",".join("?" for _ in VALID_ATS_SOURCES)
@@ -315,8 +429,15 @@ class JobStore:
                         clauses.append("(j.skills LIKE ? OR j.title LIKE ? OR j.description LIKE ?)")
                         params.extend([like_sk, like_sk, like_sk])
 
+            if matching_company_ids is not None:
+                if not matching_company_ids:
+                    return []
+                cid_ph = ",".join("?" for _ in matching_company_ids)
+                clauses.append(f"LOWER(COALESCE(j.company_id, '')) IN ({cid_ph})")
+                params.extend(cid.lower() for cid in matching_company_ids)
+
             if job_filter.department:
-                depts = job_filter.department if isinstance(job_filter.department, list) else split_multi_values(job_filter.department)
+                depts = split_multi_values(job_filter.department)
                 if depts:
                     dept_sub = []
                     for d in depts:
@@ -424,19 +545,33 @@ class JobStore:
         else:
             order_sql = "COALESCE(j.posted_date, j.first_seen_at, j.scraped_at) DESC"
 
+        group_sql = "GROUP BY COALESCE(j.dedup_group_id, j.id)" if collapse_duplicates else ""
+        sql_query = f"""
+            SELECT j.* FROM jobs j
+            {join_fts}
+            WHERE {where_sql}
+            {group_sql}
+            ORDER BY {order_sql}
+            LIMIT ? OFFSET ?
+        """
         params.extend([limit, offset])
 
         with self._connect() as conn:
-            rows = conn.execute(
-                f"""
-                SELECT j.* FROM jobs j
-                {join_fts}
-                WHERE {where_sql}
-                ORDER BY {order_sql}
-                LIMIT ? OFFSET ?
-                """,
-                params,
-            ).fetchall()
+            try:
+                rows = conn.execute(sql_query, params).fetchall()
+            except sqlite3.OperationalError:
+                # Safe fallback if FTS5 query contains unsupported syntax
+                if join_fts:
+                    clean_clauses = [c for c in clauses if "jobs_fts MATCH" not in c]
+                    clean_params = [p for p in params[:-2] if p != fts_expr] + [limit, offset]
+                    rows = conn.execute(
+                        f"SELECT j.* FROM jobs j WHERE {' AND '.join(clean_clauses)} {group_sql} ORDER BY COALESCE(j.posted_date, j.first_seen_at, j.scraped_at) DESC LIMIT ? OFFSET ?",
+                        clean_params,
+                    ).fetchall()
+                else:
+                    raise
+
+            now_dt = datetime.now(timezone.utc)
             out: List[Dict[str, Any]] = []
             for r in rows:
                 d = dict(r)
@@ -447,11 +582,20 @@ class JobStore:
                         d["skills"] = []
                 if d.get("visa_sponsored") is not None:
                     d["visa_sponsored"] = bool(d["visa_sponsored"])
+                first_seen = d.get("first_seen_at") or d.get("scraped_at")
+                if first_seen:
+                    try:
+                        fs_dt = datetime.fromisoformat(str(first_seen).replace("Z", "+00:00"))
+                        if fs_dt.tzinfo is None:
+                            fs_dt = fs_dt.replace(tzinfo=timezone.utc)
+                        d["age_days"] = max(0, (now_dt - fs_dt).days)
+                    except Exception:
+                        d["age_days"] = None
                 out.append(d)
             return out
 
     def facets(self, limit: int = 20) -> Dict[str, Any]:
-        """Return live facet counts from stored jobs for UI filter dropdowns."""
+        """Return live facet counts from stored jobs using SQL aggregation."""
         with self._connect() as conn:
             def _group(col: str) -> Dict[str, int]:
                 rows = conn.execute(
@@ -463,14 +607,20 @@ class JobStore:
             remote_cnt = conn.execute("SELECT COUNT(*) AS c FROM jobs WHERE status = 'live' AND is_remote = 1").fetchone()["c"]
             onsite_cnt = conn.execute("SELECT COUNT(*) AS c FROM jobs WHERE status = 'live' AND is_remote = 0").fetchone()["c"]
 
-            skill_counts: Dict[str, int] = {}
-            for row in conn.execute("SELECT skills FROM jobs WHERE status = 'live' AND skills IS NOT NULL").fetchall():
-                try:
-                    for sk in json.loads(row["skills"]):
-                        skill_counts[sk] = skill_counts.get(sk, 0) + 1
-                except Exception:
-                    continue
-            top_skills = dict(sorted(skill_counts.items(), key=lambda x: x[1], reverse=True)[:limit])
+            top_skills: Dict[str, int] = {}
+            try:
+                skill_rows = conn.execute(
+                    """
+                    SELECT value AS sk, COUNT(*) AS c
+                    FROM jobs, json_each(jobs.skills)
+                    WHERE jobs.status = 'live' AND jobs.skills IS NOT NULL AND jobs.skills != '[]'
+                    GROUP BY value ORDER BY c DESC LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+                top_skills = {r["sk"]: r["c"] for r in skill_rows}
+            except sqlite3.OperationalError:
+                pass
 
             return {
                 "ats_engines": _group("source"),
@@ -481,6 +631,28 @@ class JobStore:
                 "countries": _group("country"),
                 "top_skills": top_skills,
             }
+
+    def hiring_velocity(self, days: int = 7, limit: int = 20) -> List[Dict[str, Any]]:
+        """Compute company hiring velocity (newly opened vs closed roles) from stored history."""
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    company,
+                    COALESCE(company_id, LOWER(company)) AS company_id,
+                    SUM(CASE WHEN status = 'live' THEN 1 ELSE 0 END) AS live_count,
+                    SUM(CASE WHEN first_seen_at >= ? THEN 1 ELSE 0 END) AS opened_recent,
+                    SUM(CASE WHEN status = 'closed' AND last_seen_at >= ? THEN 1 ELSE 0 END) AS closed_recent
+                FROM jobs
+                GROUP BY company
+                HAVING live_count > 0 OR opened_recent > 0
+                ORDER BY opened_recent DESC, live_count DESC
+                LIMIT ?
+                """,
+                (cutoff, cutoff, limit),
+            ).fetchall()
+            return [dict(r) for r in rows]
 
     def stats(self) -> Dict[str, Any]:
         with self._connect() as conn:
