@@ -8,7 +8,15 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
 
-from jobscrap.core.models import JobFilter, JobListing
+from jobscrap.core.models import (
+    JobFilter,
+    JobListing,
+    compute_posted_after,
+    expand_location_aliases,
+    keyword_stems,
+    normalize_experience_level,
+    normalize_filter_value,
+)
 
 
 def _resolve_default_db() -> Path:
@@ -192,6 +200,7 @@ class JobStore:
         status: str = "live",
         limit: int = 50,
         offset: int = 0,
+        sort_by: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """Query persisted jobs with parameterized SQL filters."""
         placeholders = ",".join("?" for _ in VALID_ATS_SOURCES)
@@ -203,9 +212,14 @@ class JobStore:
                 kw_sub = []
                 for kw in job_filter.keywords:
                     if kw.strip():
-                        like = f"%{kw.strip()}%"
-                        kw_sub.append("(title LIKE ? OR department LIKE ? OR description LIKE ?)")
-                        params.extend([like, like, like])
+                        stems = keyword_stems(kw)
+                        if stems:
+                            stem_clauses = []
+                            for stem in stems:
+                                like = f"%{stem}%"
+                                stem_clauses.append("(title LIKE ? OR department LIKE ? OR description LIKE ?)")
+                                params.extend([like, like, like])
+                            kw_sub.append("(" + " AND ".join(stem_clauses) + ")")
                 if kw_sub:
                     clauses.append("(" + " OR ".join(kw_sub) + ")")
 
@@ -218,9 +232,9 @@ class JobStore:
             if job_filter.locations:
                 loc_sub = []
                 for loc in job_filter.locations:
-                    if loc.strip():
+                    for alias in expand_location_aliases(loc):
                         loc_sub.append("location LIKE ?")
-                        params.append(f"%{loc.strip()}%")
+                        params.append(f"%{alias}%")
                 if loc_sub:
                     clauses.append("(" + " OR ".join(loc_sub) + ")")
 
@@ -233,27 +247,51 @@ class JobStore:
                 if comp_sub:
                     clauses.append("(" + " OR ".join(comp_sub) + ")")
 
+            ats_val = normalize_filter_value(job_filter.ats_type)
+            if ats_val:
+                clauses.append("LOWER(source) = ?")
+                params.append(ats_val)
+
             if job_filter.is_remote is not None:
                 clauses.append("is_remote = ?")
                 params.append(1 if job_filter.is_remote else 0)
 
-            if job_filter.job_type:
+            wm = normalize_filter_value(job_filter.work_mode)
+            if wm == "remote":
+                clauses.append("(is_remote = 1 OR LOWER(title || ' ' || COALESCE(location, '') || ' ' || COALESCE(description, '')) LIKE '%remote%' OR LOWER(title || ' ' || COALESCE(description, '')) LIKE '%wfh%')")
+            elif wm == "hybrid":
+                clauses.append("LOWER(title || ' ' || COALESCE(location, '') || ' ' || COALESCE(description, '')) LIKE '%hybrid%'")
+            elif wm == "onsite":
+                clauses.append("is_remote = 0 AND LOWER(title || ' ' || COALESCE(location, '') || ' ' || COALESCE(description, '')) NOT LIKE '%remote%' AND LOWER(title || ' ' || COALESCE(location, '') || ' ' || COALESCE(description, '')) NOT LIKE '%hybrid%'")
+
+            jt = normalize_filter_value(job_filter.job_type)
+            if jt:
                 clauses.append("LOWER(job_type) = ?")
-                params.append(job_filter.job_type.lower())
+                params.append(jt)
 
             if job_filter.experience_level:
-                clauses.append("LOWER(experience_level) = ?")
-                params.append(job_filter.experience_level.lower())
+                target_exp = normalize_experience_level(job_filter.experience_level)
+                if target_exp:
+                    clauses.append("LOWER(experience_level) = ?")
+                    params.append(target_exp)
 
             if job_filter.min_salary_inr is not None:
                 clauses.append("COALESCE(max_salary_inr, min_salary_inr, 0) >= ?")
                 params.append(job_filter.min_salary_inr)
 
-            if job_filter.posted_after:
-                clauses.append("(posted_date IS NULL OR posted_date >= ?)")
-                params.append(job_filter.posted_after[:10])
+            cutoff = compute_posted_after(job_filter.posted_after, job_filter.posted_within_hours)
+            if cutoff:
+                clauses.append(
+                    "(posted_date IS NULL OR (LENGTH(posted_date) = 10 AND posted_date >= ?) OR (LENGTH(posted_date) > 10 AND posted_date >= ?))"
+                )
+                params.extend([cutoff[:10], cutoff])
 
         where_sql = " AND ".join(clauses)
+        order_sql = (
+            "COALESCE(max_salary_inr, min_salary_inr, 0) DESC, COALESCE(posted_date, first_seen_at, scraped_at) DESC"
+            if (sort_by or "").lower() == "salary_desc"
+            else "COALESCE(posted_date, first_seen_at, scraped_at) DESC"
+        )
         params.extend([limit, offset])
 
         with self._connect() as conn:
@@ -261,7 +299,7 @@ class JobStore:
                 f"""
                 SELECT * FROM jobs
                 WHERE {where_sql}
-                ORDER BY COALESCE(first_seen_at, scraped_at) DESC
+                ORDER BY {order_sql}
                 LIMIT ? OFFSET ?
                 """,
                 params,

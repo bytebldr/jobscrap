@@ -38,7 +38,7 @@ class SmartRecruitersEngine(BaseCareerEngine):
             is_remote=is_remote,
             job_type="internship" if "intern" in emp_type.lower() else "fulltime",
             department=dept,
-            posted_date=str(item.get("releasedDate") or "")[:10] or None,
+            posted_date=str(item.get("releasedDate") or "") or None,
             raw_metadata={"smartrecruiters_id": job_id},
         )
 

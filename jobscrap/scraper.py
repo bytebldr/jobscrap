@@ -6,7 +6,14 @@ from typing import Dict, List, Optional, Union
 
 from jobscrap.catalog.registry import CompanyCatalog
 from jobscrap.core.config import JobScrapConfig
-from jobscrap.core.models import CompanyProfile, JobFilter, JobListing, SyncResult
+from jobscrap.core.models import (
+    CompanyProfile,
+    JobFilter,
+    JobListing,
+    SyncResult,
+    expand_location_aliases,
+    split_query_terms,
+)
 from jobscrap.core.session import HttpSession
 from jobscrap.discovery.resolver import CompanyResolver
 from jobscrap.engines import get_engine, is_supported
@@ -61,6 +68,27 @@ class JobScraper:
             if job_filter and not job_filter.matches_company(comp):
                 continue
             targets.append(comp)
+
+        if job_filter and job_filter.locations:
+            loc_aliases = {
+                a.lower()
+                for loc in job_filter.locations
+                for a in expand_location_aliases(loc)
+            }
+            if loc_aliases:
+                def _loc_priority(comp: CompanyProfile) -> int:
+                    hq = (comp.hq_location or "").lower()
+                    tags = " ".join(comp.tags or []).lower()
+                    if any(a in hq or a in tags for a in loc_aliases):
+                        return 0
+                    if "india" in hq or "india" in tags:
+                        return 1
+                    return 2
+                targets.sort(key=_loc_priority)
+
+        if job_filter and job_filter.max_companies and job_filter.max_companies > 0:
+            targets = targets[:job_filter.max_companies]
+
         return targets
 
     async def sync_jobs_async(
@@ -203,8 +231,7 @@ class JobScraper:
         if val is None:
             return None
         if isinstance(val, str):
-            items = [x.strip() for x in val.split(",") if x.strip()]
-            return items or None
+            return split_query_terms(val)
         return [x.strip() for x in val if x and x.strip()] or None
 
     async def find_async(
@@ -218,10 +245,15 @@ class JobScraper:
         tier: Optional[int] = None,
         ats: Optional[str] = None,
         remote: Optional[bool] = None,
+        work_mode: Optional[str] = None,
         job_type: Optional[str] = None,
+        experience_level: Optional[str] = None,
         min_salary_inr: Optional[int] = None,
+        posted_after: Optional[str] = None,
+        posted_within_hours: Optional[int] = None,
         only_new: bool = False,
         persist: bool = False,
+        max_companies: Optional[int] = None,
         limit: int = 50,
         concurrency: int = 16,
     ) -> List[JobListing]:
@@ -235,9 +267,14 @@ class JobScraper:
             exclude_keywords=self._to_list(exclude),
             locations=self._to_list(location),
             is_remote=remote,
+            work_mode=work_mode,
             job_type=job_type,
+            experience_level=experience_level,
             min_salary_inr=min_salary_inr,
+            posted_after=posted_after,
+            posted_within_hours=posted_within_hours,
             only_new=only_new,
+            max_companies=max_companies,
         )
         res = await self.sync_jobs_async(
             job_filter=flt,
@@ -258,10 +295,15 @@ class JobScraper:
         tier: Optional[int] = None,
         ats: Optional[str] = None,
         remote: Optional[bool] = None,
+        work_mode: Optional[str] = None,
         job_type: Optional[str] = None,
+        experience_level: Optional[str] = None,
         min_salary_inr: Optional[int] = None,
+        posted_after: Optional[str] = None,
+        posted_within_hours: Optional[int] = None,
         only_new: bool = False,
         persist: bool = False,
+        max_companies: Optional[int] = None,
         limit: int = 50,
         concurrency: int = 16,
     ) -> List[JobListing]:
@@ -276,10 +318,15 @@ class JobScraper:
                 tier=tier,
                 ats=ats,
                 remote=remote,
+                work_mode=work_mode,
                 job_type=job_type,
+                experience_level=experience_level,
                 min_salary_inr=min_salary_inr,
+                posted_after=posted_after,
+                posted_within_hours=posted_within_hours,
                 only_new=only_new,
                 persist=persist,
+                max_companies=max_companies,
                 limit=limit,
                 concurrency=concurrency,
             )

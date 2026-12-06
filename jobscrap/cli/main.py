@@ -5,12 +5,13 @@ import json
 import sys
 import time
 from jobscrap import CompanyCatalog, CompanyResolver, JobFilter, JobScraper
+from jobscrap.core.models import split_query_terms
 
 
 def _build_filter(args) -> JobFilter:
-    keywords = [k.strip() for k in args.query.split(",") if k.strip()] if getattr(args, "query", None) else None
-    exclude = [e.strip() for e in args.exclude.split(",") if e.strip()] if getattr(args, "exclude", None) else None
-    locations = [l.strip() for l in args.location.split(",") if l.strip()] if getattr(args, "location", None) else None
+    keywords = split_query_terms(getattr(args, "query", None))
+    exclude = split_query_terms(getattr(args, "exclude", None))
+    locations = split_query_terms(getattr(args, "location", None))
     companies = [c.strip() for c in args.company.split(",") if c.strip()] if getattr(args, "company", None) else None
 
     return JobFilter(
@@ -22,7 +23,11 @@ def _build_filter(args) -> JobFilter:
         exclude_keywords=exclude,
         locations=locations,
         is_remote=True if getattr(args, "remote", False) else None,
+        work_mode=getattr(args, "work_mode", None),
         job_type=getattr(args, "job_type", None),
+        experience_level=getattr(args, "experience_level", None),
+        min_salary_inr=int(args.min_salary_lpa * 100000) if getattr(args, "min_salary_lpa", None) is not None else None,
+        posted_within_hours=getattr(args, "hours", None),
         only_new=getattr(args, "only_new", False),
     )
 
@@ -36,7 +41,11 @@ def _add_filter_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--tier", type=int, help="Filter companies by tier (e.g. 1)")
     parser.add_argument("--ats", help="Filter companies by ATS engine (greenhouse, lever, ashby, smartrecruiters, workday)")
     parser.add_argument("--remote", action="store_true", help="Only remote openings")
+    parser.add_argument("--work-mode", choices=["remote", "hybrid", "onsite"], help="Filter by work mode")
     parser.add_argument("--job-type", choices=["fulltime", "internship", "contract"], help="Filter by job type")
+    parser.add_argument("--exp", "--experience-level", dest="experience_level", help="Experience level (e.g. '0-1', 'fresher', 'mid', 'senior', 'lead')")
+    parser.add_argument("--min-salary-lpa", type=float, help="Minimum annual salary in LPA")
+    parser.add_argument("--hours", type=int, help="Only jobs posted within last N hours (e.g. 24)")
     parser.add_argument("--limit", "-n", type=int, default=25, help="Maximum results to return")
     parser.add_argument("--json", action="store_true", help="Output raw JSON")
 
@@ -63,7 +72,11 @@ def main():
     cmd_search.add_argument("--tier", type=int, help="Filter companies by tier")
     cmd_search.add_argument("--ats", help="Filter companies by ATS engine")
     cmd_search.add_argument("--remote", action="store_true", help="Only remote openings")
+    cmd_search.add_argument("--work-mode", choices=["remote", "hybrid", "onsite"], help="Filter by work mode")
     cmd_search.add_argument("--job-type", choices=["fulltime", "internship", "contract"], help="Filter by job type")
+    cmd_search.add_argument("--exp", "--experience-level", dest="experience_level", help="Experience level (e.g. '0-1', 'fresher', 'mid', 'senior', 'lead')")
+    cmd_search.add_argument("--min-salary-lpa", type=float, help="Minimum annual salary in LPA")
+    cmd_search.add_argument("--hours", type=int, help="Only jobs posted within last N hours (e.g. 24)")
     cmd_search.add_argument("--limit", "-n", type=int, default=25, help="Maximum results to return")
     cmd_search.add_argument("--json", action="store_true", help="Output raw JSON array")
 

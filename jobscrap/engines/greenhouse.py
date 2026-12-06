@@ -47,7 +47,7 @@ class GreenhouseEngine(BaseCareerEngine):
             job_type=job_type,
             salary=salary,
             department=dept_name,
-            posted_date=item.get("updated_at", "")[:10] or None,
+            posted_date=item.get("updated_at") or None,
             raw_metadata={"greenhouse_id": job_id, "internal_code": item.get("internal_job_id")}
         )
 

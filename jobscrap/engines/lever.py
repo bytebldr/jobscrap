@@ -30,7 +30,7 @@ class LeverEngine(BaseCareerEngine):
             try:
                 ms = item["createdAt"]
                 dt = datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc)
-                posted_date = dt.strftime("%Y-%m-%d")
+                posted_date = dt.isoformat()
             except Exception:
                 pass
 
