@@ -11,23 +11,35 @@ from jobscrap.core.models import CompanyProfile
 logger = logging.getLogger("company_catalog")
 
 CATALOG_FILE = Path(__file__).parent / "companies.json"
+ATS_CATALOG_FILE = Path(__file__).parent / "ats_companies.json"
+CUSTOM_CATALOG_FILE = Path(__file__).parent / "custom_portals.json"
 CATALOG_DB = Path(__file__).parent / "companies.db"
 
 class CompanyCatalog:
-    """Fast indexed in-memory catalog and SQLite FTS5 search engine for companies operating across India."""
+    """Fast indexed in-memory catalog and SQLite FTS5 search engine for global & Indian companies."""
 
     def __init__(self, catalog_path: Optional[Path] = None, db_path: Optional[Path] = None):
+        self._explicit_path = catalog_path is not None
         self.path = catalog_path or CATALOG_FILE
+        self.ats_path = self.path.parent / "ats_companies.json" if self._explicit_path else ATS_CATALOG_FILE
+        self.custom_path = self.path.parent / "custom_portals.json" if self._explicit_path else CUSTOM_CATALOG_FILE
         self.db_path = db_path or (self.path.parent / "companies.db" if self.path else CATALOG_DB)
         self._companies_by_id: Dict[str, CompanyProfile] = {}
         self._companies_by_name: Dict[str, CompanyProfile] = {}
         self._companies_by_domain: Dict[str, CompanyProfile] = {}
+        self._companies_by_tier: Dict[int, List[CompanyProfile]] = {}
         self._load()
 
-    def _load(self):
-        if not self.path.exists():
+    def _index_profile(self, profile: CompanyProfile) -> None:
+        self._companies_by_id[profile.id.lower()] = profile
+        self._companies_by_name[profile.name.lower()] = profile
+        self._companies_by_domain[profile.domain.lower()] = profile
+        self._companies_by_tier.setdefault(profile.tier, []).append(profile)
+
+    def _load_file(self, path: Path) -> None:
+        if not path.exists():
             return
-        with open(self.path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
         for item in data:
             profile = CompanyProfile(
@@ -43,9 +55,14 @@ class CompanyCatalog:
                 api_endpoint=item.get("api_endpoint"),
                 tags=item.get("tags", []),
             )
-            self._companies_by_id[profile.id.lower()] = profile
-            self._companies_by_name[profile.name.lower()] = profile
-            self._companies_by_domain[profile.domain.lower()] = profile
+            self._index_profile(profile)
+
+    def _load(self):
+        if not self._explicit_path and (self.ats_path.exists() or self.custom_path.exists()):
+            self._load_file(self.ats_path)
+            self._load_file(self.custom_path)
+        else:
+            self._load_file(self.path)
 
     def get(self, query: str) -> Optional[CompanyProfile]:
         """Look up a company by exact or fuzzy name, ID, or domain."""
@@ -72,9 +89,10 @@ class CompanyCatalog:
         industry: Optional[str] = None,
         ats_type: Optional[str] = None,
         tier: Optional[int] = None,
+        portal_type: Optional[str] = None,
     ) -> List[CompanyProfile]:
-        """Filter companies by query term, industry, ats_type, or tier."""
-        results = list(self._companies_by_id.values())
+        """Filter companies by query term, industry, ats_type, tier, or portal_type ('ats'|'custom')."""
+        results = list(self._companies_by_tier.get(tier, [])) if tier is not None else list(self._companies_by_id.values())
         if query:
             q = query.lower()
             results = [
@@ -87,8 +105,12 @@ class CompanyCatalog:
         if ats_type:
             at = ats_type.lower()
             results = [c for c in results if c.ats_type.lower() == at]
-        if tier is not None:
-            results = [c for c in results if c.tier == tier]
+        if portal_type:
+            pt = portal_type.strip().lower()
+            if pt == "custom":
+                results = [c for c in results if c.ats_type.lower() == "custom"]
+            elif pt == "ats":
+                results = [c for c in results if c.ats_type.lower() != "custom"]
         return results
 
     def search_fts(
@@ -151,17 +173,34 @@ class CompanyCatalog:
             logger.debug(f"FTS5 query failed, falling back to in-memory search: {e}")
             return self.search(query=query, industry=industry, ats_type=ats_type, tier=tier)[:limit]
 
+    def ats_companies(self, tier: Optional[int] = None) -> List[CompanyProfile]:
+        """Return all companies backed by a known ATS engine (optionally filtered by tier)."""
+        return self.search(tier=tier, portal_type="ats")
+
+    def custom_companies(self, tier: Optional[int] = None) -> List[CompanyProfile]:
+        """Return all companies running their own custom career portal (optionally filtered by tier)."""
+        return self.search(tier=tier, portal_type="custom")
+
     def all(self) -> List[CompanyProfile]:
         return list(self._companies_by_id.values())
 
     def add(self, profile: CompanyProfile, persist: bool = False):
-        self._companies_by_id[profile.id.lower()] = profile
-        self._companies_by_name[profile.name.lower()] = profile
-        self._companies_by_domain[profile.domain.lower()] = profile
+        # Remove old entry from tier index if updating an existing company
+        old = self._companies_by_id.get(profile.id.lower())
+        if old and old in self._companies_by_tier.get(old.tier, []):
+            self._companies_by_tier[old.tier].remove(old)
+        self._index_profile(profile)
         if persist:
-            data = [c.to_dict() for c in self._companies_by_id.values()]
-            with open(self.path, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
+            if not self._explicit_path and (self.ats_path.exists() or self.custom_path.exists()):
+                is_custom = profile.ats_type.lower() == "custom"
+                target_path = self.custom_path if is_custom else self.ats_path
+                subset = self.custom_companies() if is_custom else self.ats_companies()
+                with open(target_path, "w", encoding="utf-8") as f:
+                    json.dump([c.to_dict() for c in subset], f, indent=2)
+            else:
+                data = [c.to_dict() for c in self._companies_by_id.values()]
+                with open(self.path, "w", encoding="utf-8") as f:
+                    json.dump(data, f, indent=2)
 
     def __len__(self) -> int:
         return len(self._companies_by_id)

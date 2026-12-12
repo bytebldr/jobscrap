@@ -109,6 +109,12 @@ class JobScraper:
                     candidates.append(await self.resolver.resolve_async(c))
                 except Exception as e:
                     logger.warning(f"Could not resolve target company '{c}': {e}")
+        elif job_filter and job_filter.parsed_tiers():
+            candidates = []
+            for t in job_filter.parsed_tiers():
+                candidates.extend(self.catalog.search(tier=t, portal_type=job_filter.portal_type))
+        elif job_filter and job_filter.portal_type:
+            candidates = self.catalog.search(portal_type=job_filter.portal_type)
         else:
             candidates = self.catalog.all()
         return self._finalize_targets(candidates, job_filter)

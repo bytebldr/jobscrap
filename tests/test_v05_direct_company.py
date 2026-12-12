@@ -47,9 +47,9 @@ class TestJobScrapV05(unittest.TestCase):
 
     def test_lever_live_fetch(self):
         """Verify live extraction from Lever corporate endpoint."""
-        jobs = self.scraper.get_company_jobs("Spotify")
+        jobs = self.scraper.get_company_jobs("Palantir")
         self.assertGreater(len(jobs), 0)
-        self.assertTrue(all(j.company == "Spotify" for j in jobs))
+        self.assertTrue(all(j.company == "Palantir" for j in jobs))
         self.assertTrue(all("lever.co" in j.url for j in jobs))
 
     def test_salary_parsing(self):

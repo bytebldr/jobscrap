@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 import json
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 import uuid
 
 from jobscrap.core.query import ParsedQuery, keyword_stems, parse_query, term_matches_text
@@ -292,8 +292,9 @@ class JobFilter:
     companies: Optional[List[str]] = None
     exclude_companies: Optional[List[str]] = None
     industry: Optional[str] = None
-    tier: Optional[int] = None
+    tier: Optional[Union[int, str, List[int]]] = None
     ats_type: Optional[str] = None
+    portal_type: Optional[str] = None        # 'ats' or 'custom'
     company_tags: Optional[List[str]] = None
 
     # Job-level post-filters
@@ -303,6 +304,7 @@ class JobFilter:
     skills: Optional[List[str]] = None
     department: Optional[List[str]] = None
     locations: Optional[List[str]] = None
+    include_remote: bool = False             # When True with locations, return local OR remote jobs
     country: Optional[str] = None
     is_remote: Optional[bool] = None
     work_mode: Optional[str] = None          # 'remote', 'hybrid', 'onsite' (comma-separated allowed)
@@ -323,6 +325,15 @@ class JobFilter:
             return parse_query(self.raw_query)
         return None
 
+    def parsed_tiers(self) -> List[int]:
+        if self.tier is None:
+            return []
+        if isinstance(self.tier, int):
+            return [self.tier]
+        if isinstance(self.tier, str):
+            return [int(t.strip()) for t in self.tier.split(",") if t.strip().isdigit()]
+        return [int(t) for t in self.tier]
+
     def matches_company(self, company: CompanyProfile) -> bool:
         if self.companies:
             comp_name_l = company.name.lower()
@@ -340,7 +351,13 @@ class JobFilter:
         industries = split_multi_values(self.industry)
         if industries and not any(industry_matches(ind, company.industry) for ind in industries):
             return False
-        if self.tier is not None and company.tier != self.tier:
+        tiers = self.parsed_tiers()
+        if tiers and company.tier not in tiers:
+            return False
+        pt = normalize_filter_value(self.portal_type)
+        if pt == "custom" and company.ats_type.lower() != "custom":
+            return False
+        if pt == "ats" and company.ats_type.lower() == "custom":
             return False
         ats_list = split_multi_values(self.ats_type)
         if ats_list and company.ats_type.lower() not in ats_list:
@@ -396,8 +413,16 @@ class JobFilter:
         if self.locations:
             loc_l = job.location.lower()
             expanded_locs = [alias.lower() for loc in self.locations if loc.strip() for alias in expand_location_aliases(loc)]
-            if expanded_locs and not any(alias in loc_l for alias in expanded_locs):
+            loc_hit = bool(expanded_locs and any(alias in loc_l for alias in expanded_locs))
+            remote_hit = self.include_remote and (job.is_remote or "remote" in loc_l)
+            if expanded_locs and not (loc_hit or remote_hit):
                 return False
+
+        pt = normalize_filter_value(self.portal_type)
+        if pt == "custom" and job.source.lower() not in ("custom", "jsonld"):
+            return False
+        if pt == "ats" and job.source.lower() in ("custom", "jsonld"):
+            return False
 
         country_val = normalize_filter_value(self.country)
         if country_val:

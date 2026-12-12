@@ -257,6 +257,49 @@ class TestRoadmapPhases(unittest.TestCase):
         self.assertEqual(client.get("/export/jobs?format=csv&limit=5").status_code, 200)
         self.assertEqual(client.get("/search?industry=FinTech&tier=1&limit=5").status_code, 200)
 
+    def test_split_catalog_tiers_portal_type_geo_and_include_remote(self):
+        cat = CompanyCatalog()
+        self.assertGreaterEqual(len(cat), 3200)
+        self.assertGreater(len(cat.ats_companies(tier=1)), 0)
+        self.assertGreater(len(cat.ats_companies(tier=3)), 0)
+        self.assertGreater(len(cat.custom_companies()), 100)
+
+        # Verify portal_type and multi-tier filtering on JobFilter & JobStore
+        ats_job = JobListing(
+            id="gh_pt1", source="greenhouse", source_type="ats", company="TestCo",
+            title="Backend Engineer", location="Remote", url="https://x.com/1", is_remote=True,
+        )
+        custom_job = JobListing(
+            id="cu_pt2", source="custom", source_type="ats", company="TestCo",
+            title="Support Engineer", location="Mumbai, India", url="https://x.com/2", is_remote=False,
+        )
+        self.assertTrue(JobFilter(portal_type="ats").matches_job(ats_job))
+        self.assertFalse(JobFilter(portal_type="ats").matches_job(custom_job))
+        self.assertTrue(JobFilter(portal_type="custom").matches_job(custom_job))
+        self.assertTrue(JobFilter(locations=["Bengaluru"], include_remote=True).matches_job(ats_job))
+        self.assertFalse(JobFilter(locations=["Bengaluru"], include_remote=False).matches_job(ats_job))
+        self.assertEqual(JobFilter(tier="1,2").parsed_tiers(), [1, 2])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            st = JobStore(db_path=Path(tmpdir) / "geo.db")
+            st.sync_company_jobs("testco", [ats_job, custom_job])
+            rows = st.query_jobs(JobFilter(locations=["Bengaluru"], include_remote=True, portal_type="ats"))
+            self.assertEqual([r["id"] for r in rows], ["gh_pt1"])
+
+        client = TestClient(app)
+        geo_res = client.get("/geo", headers={"cf-ipcountry": "IN", "cf-ipcity": "Bengaluru"})
+        self.assertEqual(geo_res.status_code, 200)
+        self.assertEqual(geo_res.json()["city"], "Bengaluru")
+        self.assertEqual(geo_res.json()["country"], "India")
+
+        stats = client.get("/stats").json()
+        self.assertIn("ats_companies_count", stats)
+        self.assertIn("custom_portals_count", stats)
+        self.assertIn("3", stats["tiers"])
+
+        flt_res = client.get("/search", params={"portal_type": "ats", "tier": "1,2", "location": "Bengaluru", "include_remote": True, "limit": 5})
+        self.assertEqual(flt_res.status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

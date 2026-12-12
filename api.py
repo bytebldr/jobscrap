@@ -6,7 +6,7 @@ import io
 import os
 import threading
 from typing import Optional
-from fastapi import BackgroundTasks, Body, FastAPI, Header, HTTPException, Query
+from fastapi import BackgroundTasks, Body, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
@@ -47,7 +47,7 @@ def _require_api_key(x_api_key: Optional[str]) -> None:
 
 
 def _matching_company_ids(flt: JobFilter) -> Optional[list]:
-    if not (flt.industry or flt.tier is not None or flt.exclude_companies):
+    if not (flt.industry or flt.parsed_tiers() or flt.exclude_companies or flt.portal_type):
         return None
     return [c.id for c in catalog.all() if flt.matches_company(c)]
 
@@ -67,14 +67,60 @@ def get_stats():
     companies = catalog.all()
     by_ats = {}
     by_industry = {}
+    by_tier = {}
+    ats_count = 0
+    custom_count = 0
     for c in companies:
         by_ats[c.ats_type] = by_ats.get(c.ats_type, 0) + 1
         by_industry[c.industry] = by_industry.get(c.industry, 0) + 1
+        by_tier[str(c.tier)] = by_tier.get(str(c.tier), 0) + 1
+        if c.ats_type.lower() == "custom":
+            custom_count += 1
+        else:
+            ats_count += 1
     return {
         "total_companies": len(companies),
+        "ats_companies_count": ats_count,
+        "custom_portals_count": custom_count,
+        "tiers": by_tier,
         "ats_engines": by_ats,
         "industries": by_industry,
         "jobs": store.stats(),
+    }
+
+
+@app.get("/geo")
+async def detect_geo_location(
+    request: Request,
+    city: Optional[str] = Query(None, description="Optional client-provided city override"),
+    country: Optional[str] = Query(None, description="Optional client-provided country override"),
+):
+    """Lightweight geo-location helper from proxy/CDN headers with safe fallback."""
+    hdr = request.headers
+    det_country = (
+        country
+        or hdr.get("cf-ipcountry")
+        or hdr.get("x-vercel-ip-country")
+        or hdr.get("x-country-code")
+        or ""
+    ).strip()
+    det_city = (
+        city
+        or hdr.get("x-vercel-ip-city")
+        or hdr.get("cf-ipcity")
+        or hdr.get("x-city")
+        or ""
+    ).strip()
+    country_map = {"IN": "India", "US": "United States", "GB": "United Kingdom", "SG": "Singapore", "DE": "Germany", "CA": "Canada", "AU": "Australia"}
+    if det_country.upper() in country_map:
+        det_country = country_map[det_country.upper()]
+
+    return {
+        "city": det_city or None,
+        "country": det_country or None,
+        "suggested_location": det_city or det_country or None,
+        "include_remote_recommended": True,
+        "source": "override" if (city or country) else ("headers" if (det_city or det_country) else "fallback"),
     }
 
 
@@ -122,11 +168,14 @@ def get_filter_facets():
         by_tier[str(c.tier)] = by_tier.get(str(c.tier), 0) + 1
 
     store_facets = store.facets()
+    ats_cnt = len(catalog.ats_companies())
+    custom_cnt = len(catalog.custom_companies())
     return {
         "canonical_industries": CANONICAL_INDUSTRIES,
         "catalog_industries": dict(sorted(by_industry.items(), key=lambda x: x[1], reverse=True)),
         "catalog_ats_engines": by_ats,
         "catalog_tiers": by_tier,
+        "portal_types": {"ats": ats_cnt, "custom": custom_cnt},
         **store_facets,
     }
 
@@ -138,12 +187,14 @@ async def search_jobs(
     skills: Optional[str] = Query(None, description="Comma-separated required skills (e.g. 'Python,FastAPI')"),
     department: Optional[str] = Query(None, description="Comma-separated department/function filter"),
     location: Optional[str] = None,
+    include_remote: bool = Query(False, description="When true with location, include Remote jobs alongside local matches"),
     country: Optional[str] = None,
     company: Optional[str] = None,
     exclude_companies: Optional[str] = Query(None, description="Comma-separated company names to exclude"),
     industry: Optional[str] = None,
     ats_type: Optional[str] = None,
-    tier: Optional[int] = Query(None, ge=1, le=3),
+    portal_type: Optional[str] = Query(None, description="Filter by 'ats' or 'custom' career portals"),
+    tier: Optional[str] = Query(None, description="Tier filter: '1', '2', '3', or comma-separated '1,2'"),
     remote: Optional[bool] = None,
     work_mode: Optional[str] = Query(None, description="Work mode: remote, hybrid, onsite, all"),
     job_type: Optional[str] = None,
@@ -176,12 +227,14 @@ async def search_jobs(
         skills=split_query_terms(skills),
         department=split_query_terms(department),
         locations=split_query_terms(location),
+        include_remote=include_remote,
         country=normalize_filter_value(country),
         companies=[c.strip() for c in company.split(",") if c.strip()] if company else None,
         exclude_companies=[c.strip() for c in exclude_companies.split(",") if c.strip()] if exclude_companies else None,
         industry=normalize_filter_value(industry),
-        tier=tier,
+        tier=normalize_filter_value(tier),
         ats_type=normalize_filter_value(ats_type),
+        portal_type=normalize_filter_value(portal_type),
         is_remote=remote,
         work_mode=normalize_filter_value(work_mode),
         job_type=normalize_filter_value(job_type),
@@ -317,7 +370,8 @@ def trigger_sync(
     location: Optional[str] = None,
     industry: Optional[str] = None,
     ats_type: Optional[str] = None,
-    tier: Optional[int] = None,
+    portal_type: Optional[str] = None,
+    tier: Optional[str] = None,
     company: Optional[str] = None,
     x_api_key: Optional[str] = Header(None),
 ):
@@ -335,6 +389,7 @@ def trigger_sync(
         companies=[c.strip() for c in company.split(",") if c.strip()] if company else None,
         industry=industry,
         ats_type=ats_type,
+        portal_type=portal_type,
         tier=tier,
     )
     background_tasks.add_task(_run_guarded_sync, flt)

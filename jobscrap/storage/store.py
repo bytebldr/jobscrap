@@ -452,7 +452,17 @@ class JobStore:
                         loc_sub.append("j.location LIKE ?")
                         params.append(f"%{alias}%")
                 if loc_sub:
-                    clauses.append("(" + " OR ".join(loc_sub) + ")")
+                    loc_sql = "(" + " OR ".join(loc_sub) + ")"
+                    if job_filter.include_remote:
+                        clauses.append(f"({loc_sql} OR j.is_remote = 1 OR LOWER(COALESCE(j.location,'')) LIKE '%remote%')")
+                    else:
+                        clauses.append(loc_sql)
+
+            pt = normalize_filter_value(job_filter.portal_type)
+            if pt == "custom":
+                clauses.append("LOWER(j.source) IN ('custom', 'jsonld')")
+            elif pt == "ats":
+                clauses.append("LOWER(j.source) NOT IN ('custom', 'jsonld')")
 
             country_val = normalize_filter_value(job_filter.country)
             if country_val:
