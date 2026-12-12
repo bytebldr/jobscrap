@@ -242,6 +242,7 @@ class JobListing:
     url: str                               # Direct application URL (official site)
     description: str = ""                  # Full text or clean excerpt
     is_remote: bool = False                # Remote flag
+    work_mode: str = ""                    # 'remote', 'hybrid', 'onsite' (auto-inferred if empty)
     job_type: str = "fulltime"             # 'fulltime', 'internship', 'contract'
     experience_level: str = ""             # 'fresher', 'mid', 'senior', 'lead' (auto-inferred if empty)
     salary: Optional[SalaryRange] = None   # Structured salary
@@ -266,6 +267,14 @@ class JobListing:
         if not self.id:
             self.id = str(uuid.uuid4())
         self.department = coerce_department(self.department)
+        if not self.work_mode:
+            wm_txt = f"{self.title} {self.location}".lower()
+            if self.is_remote or "remote" in wm_txt or "wfh" in wm_txt or "work from home" in wm_txt:
+                self.work_mode = "remote"
+            elif "hybrid" in wm_txt or re.search(r"\bhybrid\b", (self.description or "").lower()):
+                self.work_mode = "hybrid"
+            else:
+                self.work_mode = "onsite"
         enrich_job(self)
         if not self.experience_level:
             self.experience_level = infer_experience_level(self.title, self.description, self.job_type)
@@ -317,6 +326,7 @@ class JobFilter:
     posted_after: Optional[str] = None       # ISO date/datetime or relative ('24h', '7d')
     posted_within_hours: Optional[int] = None
     posted_within_days: Optional[int] = None
+    max_age_days: Optional[int] = None       # Hide postings older than N days (ghost-job filter)
     only_new: bool = False                   # Only return jobs unseen in previous syncs
     max_companies: Optional[int] = None      # Cap live companies scanned per request
 
@@ -465,7 +475,11 @@ class JobFilter:
             if salary_val is None or salary_val < self.min_salary_inr:
                 return False
 
-        cutoff = compute_posted_after(self.posted_after, self.posted_within_hours, self.posted_within_days)
+        cutoff = compute_posted_after(
+            self.posted_after,
+            self.posted_within_hours,
+            self.posted_within_days or self.max_age_days,
+        )
         if cutoff and job.posted_date:
             if "T" in cutoff and "T" in job.posted_date:
                 try:

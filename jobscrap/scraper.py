@@ -1,12 +1,15 @@
 """High-Level JobScraper Facade for JobScrap Library."""
 
 import asyncio
+import html
 import logging
+import re
 import time
 from typing import Callable, Dict, List, Optional, Union
 
 from jobscrap.catalog.registry import CompanyCatalog
 from jobscrap.core.config import JobScrapConfig
+from jobscrap.core.exceptions import NotModifiedError
 from jobscrap.core.models import (
     CompanyProfile,
     JobFilter,
@@ -15,11 +18,13 @@ from jobscrap.core.models import (
     expand_location_aliases,
     split_query_terms,
 )
-from jobscrap.core.session import HttpSession
+from jobscrap.core.session import CONDITIONAL_CTX, HttpSession
 from jobscrap.discovery.resolver import CompanyResolver
 from jobscrap.engines import get_engine, is_supported
 from jobscrap.pipeline.dedup import deduplicate_jobs
+from jobscrap.pipeline.enrichment import enrich_job
 from jobscrap.storage.store import JobStore
+from utils import send_webhook_alert
 
 logger = logging.getLogger("jobscrap")
 
@@ -147,9 +152,20 @@ class JobScraper:
         async with HttpSession(self.config) as pooled_session:
             async def process_company(comp: CompanyProfile):
                 async with sem:
-                    engine = get_engine(comp.ats_type, config=self.config, session=pooled_session)
-                    jobs = await asyncio.wait_for(engine.fetch_jobs_async(comp), timeout=30.0)
-                    return comp, jobs
+                    st = await asyncio.to_thread(self.store.get_sync_state, comp.id) if persist else None
+                    ctx: Dict[str, Optional[str]] = {
+                        "etag": st.get("etag") if st else None,
+                        "last_modified": st.get("last_modified") if st else None,
+                        "resp_etag": None,
+                        "resp_last_modified": None,
+                    }
+                    tok = CONDITIONAL_CTX.set(ctx)
+                    try:
+                        engine = get_engine(comp.ats_type, config=self.config, session=pooled_session)
+                        jobs = await asyncio.wait_for(engine.fetch_jobs_async(comp), timeout=30.0)
+                        return comp, jobs, ctx
+                    finally:
+                        CONDITIONAL_CTX.reset(tok)
 
             tasks = [asyncio.create_task(process_company(comp)) for comp in targets]
             task_to_comp = {t: comp for t, comp in zip(tasks, targets)}
@@ -157,7 +173,11 @@ class JobScraper:
             for fut in asyncio.as_completed(tasks):
                 comp = task_to_comp.get(fut)
                 try:
-                    comp, jobs = await fut
+                    comp, jobs, ctx = await fut
+                except NotModifiedError:
+                    if comp and persist:
+                        await asyncio.to_thread(self.store.update_sync_state, comp.id)
+                    continue
                 except Exception as res:
                     companies_failed += 1
                     err_str = str(res)
@@ -179,6 +199,13 @@ class JobScraper:
 
                 if persist:
                     new_for_comp, closed_cnt = await asyncio.to_thread(self.store.sync_company_jobs, comp.id, jobs)
+                    if ctx.get("resp_etag") or ctx.get("resp_last_modified"):
+                        await asyncio.to_thread(
+                            self.store.update_sync_state,
+                            comp.id,
+                            etag=ctx.get("resp_etag"),
+                            last_modified=ctx.get("resp_last_modified"),
+                        )
                     closed_total += closed_cnt
                     new_ids = {j.id for j in new_for_comp}
                 else:
@@ -197,6 +224,9 @@ class JobScraper:
             deduped_matched = deduped_matched[:limit]
             deduped_new = deduped_new[:limit]
 
+        if persist and deduped_new:
+            await asyncio.to_thread(self._dispatch_watches, deduped_new)
+
         return SyncResult(
             companies_scanned=len(targets),
             companies_failed=companies_failed,
@@ -207,6 +237,51 @@ class JobScraper:
             closed_count=closed_total,
             errors=errors,
         )
+
+    def _dispatch_watches(self, new_jobs: List[JobListing]) -> int:
+        sent = 0
+        for w in self.store.list_watches():
+            try:
+                flt = JobFilter(**w["filter"])
+            except Exception:
+                continue
+            for job in new_jobs:
+                if flt.matches_job(job):
+                    send_webhook_alert(job.to_dict(), webhook_url=w["webhook_url"])
+                    sent += 1
+        return sent
+
+    async def backfill_descriptions_async(self, job_ids: List[str]) -> int:
+        """Lazily fetch & enrich descriptions for stored jobs missing description text."""
+        updated = 0
+        async with HttpSession(self.config) as session:
+            for jid in job_ids:
+                row = await asyncio.to_thread(self.store.get_job, jid)
+                if not row or (row.get("description") or "").strip():
+                    continue
+                url = row.get("url")
+                if not url:
+                    continue
+                try:
+                    resp = await asyncio.wait_for(session.get_async(url, timeout=8), timeout=10.0)
+                    clean = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(resp.text))).strip()[:3000]
+                    if not clean:
+                        continue
+                    tmp = JobListing(
+                        id=row["id"], source=row["source"], source_type=row.get("source_type", "ats"),
+                        company=row["company"], title=row["title"], location=row.get("location") or "",
+                        url=url, description=clean, is_remote=bool(row.get("is_remote")),
+                        job_type=row.get("job_type") or "fulltime", department=row.get("department"),
+                    )
+                    enrich_job(tmp)
+                    await asyncio.to_thread(
+                        self.store.update_job_description,
+                        jid, clean, tmp.skills, tmp.min_yoe, tmp.max_yoe, tmp.visa_sponsored, tmp.summary,
+                    )
+                    updated += 1
+                except Exception:
+                    continue
+        return updated
 
     def sync_jobs(
         self,

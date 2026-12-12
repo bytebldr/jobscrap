@@ -1,6 +1,7 @@
 """Resilient HTTP Session Client with TLS Impersonation, Pooling, Per-Host Rate Limiting, and SSRF Defense."""
 
 import asyncio
+import contextvars
 import ipaddress
 import logging
 import random
@@ -11,12 +12,15 @@ import urllib.parse
 from curl_cffi.requests import AsyncSession, Session
 
 from jobscrap.core.config import JobScrapConfig
-from jobscrap.core.exceptions import NetworkError, RateLimitError
+from jobscrap.core.exceptions import NetworkError, NotModifiedError, RateLimitError
 
 logger = logging.getLogger("jobscrap.session")
 
 _NAT64_NET = ipaddress.IPv6Network("64:ff9b::/96")
 _MAX_REDIRECTS = 5
+CONDITIONAL_CTX: contextvars.ContextVar[Optional[Dict[str, Optional[str]]]] = contextvars.ContextVar(
+    "jobscrap_conditional_ctx", default=None
+)
 
 
 def _is_disallowed_ip(ip: ipaddress._BaseAddress) -> bool:
@@ -155,6 +159,12 @@ class HttpSession:
         timeout: Optional[int] = None,
     ) -> Any:
         req_headers = {**self.headers, **(headers or {})}
+        ctx = CONDITIONAL_CTX.get()
+        if ctx and method == "GET":
+            if ctx.get("etag") and "If-None-Match" not in req_headers:
+                req_headers["If-None-Match"] = str(ctx["etag"])
+            if ctx.get("last_modified") and "If-Modified-Since" not in req_headers:
+                req_headers["If-Modified-Since"] = str(ctx["last_modified"])
         req_timeout = timeout or self.config.timeout_seconds
 
         for attempt in range(1, self.config.max_retries + 1):
@@ -187,12 +197,16 @@ class HttpSession:
                             continue
                         break
 
+                    if resp.status_code == 304:
+                        raise NotModifiedError(f"Not modified (304) at {curr_url}")
                     if resp.status_code == 429:
                         raise RateLimitError(f"Rate limited (429) at {curr_url}")
                     if 400 <= resp.status_code < 500 and resp.status_code != 408:
                         raise NetworkError(f"HTTP {resp.status_code} at {curr_url}")
                     resp.raise_for_status()
                     return resp
+            except NotModifiedError:
+                raise
             except NetworkError as ne:
                 if "Blocked unsafe" in str(ne) or "HTTP 4" in str(ne) or attempt == self.config.max_retries:
                     raise
@@ -213,6 +227,12 @@ class HttpSession:
         timeout: Optional[int] = None,
     ) -> Any:
         req_headers = {**self.headers, **(headers or {})}
+        ctx = CONDITIONAL_CTX.get()
+        if ctx and method == "GET":
+            if ctx.get("etag") and "If-None-Match" not in req_headers:
+                req_headers["If-None-Match"] = str(ctx["etag"])
+            if ctx.get("last_modified") and "If-Modified-Since" not in req_headers:
+                req_headers["If-Modified-Since"] = str(ctx["last_modified"])
         req_timeout = timeout or self.config.timeout_seconds
 
         for attempt in range(1, self.config.max_retries + 1):
@@ -263,12 +283,19 @@ class HttpSession:
                                 continue
                             break
 
+                if resp.status_code == 304:
+                    raise NotModifiedError(f"Not modified (304) at {curr_url}")
                 if resp.status_code == 429:
                     raise RateLimitError(f"Rate limited (429) at {curr_url}")
                 if 400 <= resp.status_code < 500 and resp.status_code != 408:
                     raise NetworkError(f"HTTP {resp.status_code} at {curr_url}")
                 resp.raise_for_status()
+                if ctx is not None and hasattr(resp, "headers"):
+                    ctx["resp_etag"] = resp.headers.get("ETag") or resp.headers.get("etag")
+                    ctx["resp_last_modified"] = resp.headers.get("Last-Modified") or resp.headers.get("last-modified")
                 return resp
+            except NotModifiedError:
+                raise
             except NetworkError as ne:
                 if "Blocked unsafe" in str(ne) or "HTTP 4" in str(ne) or attempt == self.config.max_retries:
                     raise

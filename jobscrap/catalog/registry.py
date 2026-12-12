@@ -184,6 +184,97 @@ class CompanyCatalog:
     def all(self) -> List[CompanyProfile]:
         return list(self._companies_by_id.values())
 
+    def _upsert_company_db(self, profile: CompanyProfile) -> None:
+        if not self.db_path.exists():
+            return
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """
+                INSERT INTO companies (
+                    id, name, domain, careers_url, industry, hq_location, tier,
+                    ats_type, ats_identifier, api_endpoint, is_verified, tags
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name=excluded.name, domain=excluded.domain, careers_url=excluded.careers_url,
+                    industry=excluded.industry, hq_location=excluded.hq_location, tier=excluded.tier,
+                    ats_type=excluded.ats_type, ats_identifier=excluded.ats_identifier,
+                    api_endpoint=excluded.api_endpoint, is_verified=excluded.is_verified, tags=excluded.tags
+                """,
+                (
+                    profile.id, profile.name, profile.domain, profile.careers_url,
+                    profile.industry, profile.hq_location, profile.tier, profile.ats_type,
+                    profile.ats_identifier, profile.api_endpoint, 1 if profile.is_verified else 0,
+                    json.dumps(profile.tags or []),
+                ),
+            )
+            conn.execute("DELETE FROM companies_fts WHERE id = ?", (profile.id,))
+            conn.execute(
+                "INSERT INTO companies_fts (id, name, domain, industry, hq_location, ats_type, tags) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    profile.id, profile.name, profile.domain, profile.industry,
+                    profile.hq_location, profile.ats_type, " ".join(profile.tags or []),
+                ),
+            )
+
+    def rebuild_fts(self) -> int:
+        """Rebuild companies.db and companies_fts from the loaded in-memory catalog."""
+        companies = self.all()
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS companies (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                careers_url TEXT NOT NULL,
+                industry TEXT,
+                hq_location TEXT,
+                tier INTEGER,
+                ats_type TEXT NOT NULL,
+                ats_identifier TEXT,
+                api_endpoint TEXT,
+                is_verified INTEGER DEFAULT 1,
+                tags TEXT
+            )
+            """)
+            conn.execute("""
+            CREATE VIRTUAL TABLE IF NOT EXISTS companies_fts USING fts5(
+                id UNINDEXED,
+                name,
+                domain,
+                industry,
+                hq_location,
+                ats_type UNINDEXED,
+                tags,
+                tokenize = 'unicode61'
+            )
+            """)
+            conn.execute("DELETE FROM companies")
+            conn.execute("DELETE FROM companies_fts")
+            conn.executemany(
+                """
+                INSERT INTO companies (
+                    id, name, domain, careers_url, industry, hq_location, tier,
+                    ats_type, ats_identifier, api_endpoint, is_verified, tags
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        c.id, c.name, c.domain, c.careers_url, c.industry, c.hq_location, c.tier,
+                        c.ats_type, c.ats_identifier, c.api_endpoint, 1 if c.is_verified else 0,
+                        json.dumps(c.tags or []),
+                    )
+                    for c in companies
+                ],
+            )
+            conn.executemany(
+                "INSERT INTO companies_fts (id, name, domain, industry, hq_location, ats_type, tags) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (c.id, c.name, c.domain, c.industry, c.hq_location, c.ats_type, " ".join(c.tags or []))
+                    for c in companies
+                ],
+            )
+        return len(companies)
+
     def add(self, profile: CompanyProfile, persist: bool = False):
         # Remove old entry from tier index if updating an existing company
         old = self._companies_by_id.get(profile.id.lower())
@@ -201,6 +292,7 @@ class CompanyCatalog:
                 data = [c.to_dict() for c in self._companies_by_id.values()]
                 with open(self.path, "w", encoding="utf-8") as f:
                     json.dump(data, f, indent=2)
+            self._upsert_company_db(profile)
 
     def __len__(self) -> int:
         return len(self._companies_by_id)

@@ -209,3 +209,48 @@ def _enrich_with_gemini_fallback(job: Any) -> None:
             job.visa_sponsored = data["visa_sponsored"]
     except Exception as err:
         logger.debug(f"Gemini enrichment fallback skipped: {err}")
+
+
+def score_job_match(
+    job: Any,
+    candidate_skills: List[str],
+    candidate_yoe: Optional[int] = None,
+    candidate_location: Optional[str] = None,
+) -> dict:
+    """Compute a 0-100 match score, matched/missing skills, and YoE fit for a job dict or JobListing."""
+    get = job.get if isinstance(job, dict) else lambda k, d=None: getattr(job, k, d)
+    job_skills = [str(s) for s in (get("skills") or [])]
+    if not job_skills:
+        job_skills = extract_skills(get("title") or "", get("description") or "", get("department"))
+
+    cand_l = {s.strip().lower(): s.strip() for s in candidate_skills if s.strip()}
+    job_l = {s.lower(): s for s in job_skills}
+
+    matched = [job_l[k] for k in job_l if k in cand_l]
+    missing = [job_l[k] for k in job_l if k not in cand_l]
+
+    skill_score = 70.0 * (len(matched) / len(job_l)) if job_l else (50.0 if cand_l else 40.0)
+
+    yoe_fit = "match"
+    yoe_score = 20.0
+    if candidate_yoe is not None:
+        min_y, max_y = get("min_yoe"), get("max_yoe")
+        if min_y is not None and candidate_yoe < min_y:
+            yoe_fit = "underqualified"
+            yoe_score = max(0.0, 20.0 - 5.0 * (min_y - candidate_yoe))
+        elif max_y is not None and candidate_yoe > max_y + 2:
+            yoe_fit = "overqualified"
+            yoe_score = 10.0
+
+    loc_score = 10.0
+    if candidate_location:
+        loc_l = (get("location") or "").lower()
+        if candidate_location.lower() not in loc_l and not get("is_remote") and "remote" not in loc_l:
+            loc_score = 0.0
+
+    return {
+        "match_score": min(100, round(skill_score + yoe_score + loc_score)),
+        "matched_skills": matched,
+        "missing_skills": missing,
+        "yoe_fit": yoe_fit,
+    }

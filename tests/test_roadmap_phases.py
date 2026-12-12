@@ -292,6 +292,15 @@ class TestRoadmapPhases(unittest.TestCase):
         self.assertEqual(geo_res.json()["city"], "Bengaluru")
         self.assertEqual(geo_res.json()["country"], "India")
 
+        # Verify FTS5 companies.db includes newly added global companies & updated tiers
+        fts_nv = cat.search_fts("nvidia", tier=1)
+        self.assertTrue(any(c.id == "nvidia" for c in fts_nv))
+
+        # Verify live/cached IP-geo fallback on GET /geo
+        geo_live = client.get("/geo")
+        self.assertEqual(geo_live.status_code, 200)
+        self.assertIn(geo_live.json()["source"], ("ip_lookup", "fallback"))
+
         stats = client.get("/stats").json()
         self.assertIn("ats_companies_count", stats)
         self.assertIn("custom_portals_count", stats)
@@ -299,6 +308,86 @@ class TestRoadmapPhases(unittest.TestCase):
 
         flt_res = client.get("/search", params={"portal_type": "ats", "tier": "1,2", "location": "Bengaluru", "include_remote": True, "limit": 5})
         self.assertEqual(flt_res.status_code, 200)
+
+    def test_core_engine_search_and_unique_features(self):
+        from jobscrap.pipeline.enrichment import score_job_match
+
+        j = JobListing(
+            id="gh_u1", source="greenhouse", source_type="ats", company="TestCo",
+            title="Senior Python Backend Engineer", location="Remote", url="https://x.com/u1",
+            description="Build FastAPI microservices with Kubernetes and PostgreSQL. 3-5 years experience.",
+            is_remote=True,
+        )
+        self.assertEqual(j.work_mode, "remote")
+        m = score_job_match(j, candidate_skills=["Python", "FastAPI"], candidate_yoe=4, candidate_location="Remote")
+        self.assertGreaterEqual(m["match_score"], 60)
+        self.assertIn("Python", m["matched_skills"])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            st = JobStore(db_path=Path(tmpdir) / "unique.db")
+            st.sync_company_jobs("testco", [j])
+            rows = st.query_jobs(JobFilter(keywords=["Python"], work_mode="remote", max_age_days=7), include_snippets=True)
+            self.assertEqual(len(rows), 1)
+            self.assertIn("hiring_likelihood_score", rows[0])
+            self.assertEqual(rows[0]["ghost_risk"], "low")
+            self.assertIn("snippet", rows[0])
+
+            w = st.add_watch("Py Watch", {"keywords": ["Python"]}, "https://example.com/hook")
+            self.assertEqual(len(st.list_watches()), 1)
+            self.assertTrue(st.delete_watch(w["id"]))
+
+        client = TestClient(app)
+        self.assertEqual(client.get("/search?q=remote+python+engineer&offset=0&limit=5").status_code, 200)
+        rss = client.get("/search?query=engineer&format=rss&limit=3")
+        self.assertEqual(rss.status_code, 200)
+        self.assertIn("<rss version=\"2.0\">", rss.text)
+
+        match_res = client.post("/match", json={"resume_text": "Python FastAPI Kubernetes 3 years experience", "limit": 5})
+        self.assertEqual(match_res.status_code, 200)
+        self.assertIn("Python", match_res.json()["extracted_skills"])
+
+        w_res = client.post("/watches", json={"name": "Test Watch", "webhook_url": "https://example.com/hook", "filter": {"keywords": ["Python"]}})
+        self.assertEqual(w_res.status_code, 200)
+        wid = w_res.json()["id"]
+        self.assertEqual(client.get("/watches").status_code, 200)
+        self.assertEqual(client.delete(f"/watches/{wid}").status_code, 200)
+
+    def test_conditional_etag_304_and_watch_dispatch(self):
+        from unittest.mock import MagicMock, patch
+        from jobscrap.core.exceptions import NotModifiedError
+        from jobscrap.core.session import CONDITIONAL_CTX
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            st = JobStore(db_path=Path(tmpdir) / "cond.db")
+            sc = JobScraper(store=st)
+            st.add_watch("Py Watch", {"keywords": ["Python"]}, "https://example.com/hook")
+
+            j_py = JobListing(
+                id="gh_w1", source="greenhouse", source_type="ats", company="Sarvam AI",
+                title="Python Engineer", location="Bengaluru", url="https://x.com/w1",
+            )
+
+            class FakeEngine:
+                async def fetch_jobs_async(self, comp):
+                    ctx = CONDITIONAL_CTX.get()
+                    if ctx and ctx.get("etag") == '"v1"':
+                        raise NotModifiedError("304")
+                    if ctx is not None:
+                        ctx["resp_etag"] = '"v1"'
+                    return [j_py]
+
+            with patch("jobscrap.scraper.get_engine", return_value=FakeEngine()), \
+                 patch("jobscrap.scraper.send_webhook_alert") as mock_hook:
+                res1 = sc.sync_jobs(job_filter=JobFilter(companies=["Sarvam AI"]), persist=True)
+                self.assertEqual(len(res1.new_jobs), 1)
+                mock_hook.assert_called_once()
+                comp_id = sc.catalog.get("Sarvam AI").id
+                self.assertEqual(st.get_sync_state(comp_id)["etag"], '"v1"')
+
+                # Second sync sees stored etag '"v1"' and short-circuits on 304 NotModifiedError
+                res2 = sc.sync_jobs(job_filter=JobFilter(companies=["Sarvam AI"]), persist=True)
+                self.assertEqual(len(res2.new_jobs), 0)
+                self.assertEqual(res2.companies_failed, 0)
 
 
 if __name__ == "__main__":

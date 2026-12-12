@@ -80,7 +80,10 @@ class TestCatalogScale(unittest.TestCase):
 
     def test_03_schema_validity(self):
         """Audit 3: Verify schema compliance and CompanyProfile hydration for all entries."""
-        valid_ats_types = {"greenhouse", "lever", "ashby", "smartrecruiters", "workday", "custom"}
+        valid_ats_types = {
+            "greenhouse", "lever", "ashby", "smartrecruiters", "workday", "custom",
+            "workable", "bamboohr", "rippling", "dover", "darwinbox", "zohorecruit",
+        }
         failed_profiles = []
 
         for idx, item in enumerate(self.raw_data):

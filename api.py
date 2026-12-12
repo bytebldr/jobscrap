@@ -3,6 +3,7 @@
 import asyncio
 import csv
 import io
+import ipaddress
 import os
 import threading
 from typing import Optional
@@ -10,9 +11,12 @@ from fastapi import BackgroundTasks, Body, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
+from xml.sax.saxutils import escape as xml_escape
+
 from jobscrap.catalog.registry import CompanyCatalog
 from jobscrap.core.models import JobFilter, normalize_filter_value, split_query_terms
 from jobscrap.core.taxonomy import CANONICAL_INDUSTRIES, normalize_industry
+from jobscrap.pipeline.enrichment import extract_skills, extract_yoe, score_job_match
 from jobscrap.pipeline.nl_search import parse_nl_query
 from jobscrap.scraper import JobScraper
 from jobscrap.storage.store import JobStore
@@ -38,6 +42,7 @@ store = JobStore()
 scraper = JobScraper(catalog=catalog, store=store)
 _SYNC_LOCK = threading.Lock()
 _SYNC_ACTIVE = False
+_GEO_CACHE: dict = {}
 
 
 def _require_api_key(x_api_key: Optional[str]) -> None:
@@ -94,8 +99,9 @@ async def detect_geo_location(
     request: Request,
     city: Optional[str] = Query(None, description="Optional client-provided city override"),
     country: Optional[str] = Query(None, description="Optional client-provided country override"),
+    lookup: bool = Query(True, description="Allow cached public IP geolocation fallback when headers are absent"),
 ):
-    """Lightweight geo-location helper from proxy/CDN headers with safe fallback."""
+    """Lightweight geo-location helper from proxy/CDN headers with cached public-IP fallback."""
     hdr = request.headers
     det_country = (
         country
@@ -115,12 +121,63 @@ async def detect_geo_location(
     if det_country.upper() in country_map:
         det_country = country_map[det_country.upper()]
 
+    if city or country:
+        return {
+            "city": det_city or None,
+            "country": det_country or None,
+            "suggested_location": det_city or det_country or None,
+            "include_remote_recommended": True,
+            "source": "override",
+        }
+    if det_city or det_country:
+        return {
+            "city": det_city or None,
+            "country": det_country or None,
+            "suggested_location": det_city or det_country or None,
+            "include_remote_recommended": True,
+            "source": "headers",
+        }
+
+    if lookup:
+        fwd = (hdr.get("x-forwarded-for") or "").split(",")[0].strip()
+        raw_ip = fwd or (request.client.host if request.client else "")
+        is_public = False
+        if raw_ip:
+            try:
+                ip_obj = ipaddress.ip_address(raw_ip)
+                is_public = not (ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local)
+            except ValueError:
+                pass
+        cache_key = raw_ip if is_public else "local"
+        if cache_key in _GEO_CACHE:
+            return _GEO_CACHE[cache_key]
+
+        try:
+            from curl_cffi.requests import AsyncSession
+            geo_url = f"https://ipwho.is/{raw_ip}" if is_public else "https://ipwho.is/"
+            async with AsyncSession() as s:
+                resp = await s.get(geo_url, timeout=3)
+                data = resp.json() or {}
+            if data.get("success", True) and (data.get("city") or data.get("country")):
+                result = {
+                    "city": data.get("city") or None,
+                    "country": data.get("country") or None,
+                    "timezone": (data.get("timezone") or {}).get("id") if isinstance(data.get("timezone"), dict) else data.get("timezone"),
+                    "suggested_location": data.get("city") or data.get("country") or None,
+                    "include_remote_recommended": True,
+                    "source": "ip_lookup",
+                }
+                _GEO_CACHE[cache_key] = result
+                return result
+        except Exception:
+            pass
+
     return {
-        "city": det_city or None,
-        "country": det_country or None,
-        "suggested_location": det_city or det_country or None,
+        "city": None,
+        "country": None,
+        "suggested_location": None,
         "include_remote_recommended": True,
-        "source": "override" if (city or country) else ("headers" if (det_city or det_country) else "fallback"),
+        "source": "fallback",
     }
 
 
@@ -182,7 +239,9 @@ def get_filter_facets():
 
 @app.get("/search")
 async def search_jobs(
-    query: Optional[str] = Query(None, description="Boolean or comma/slash-separated role/skill keywords"),
+    query: Optional[str] = Query(None, description="Boolean, natural-language, or comma/slash-separated keywords"),
+    q: Optional[str] = Query(None, description="Shorthand alias for query"),
+    smart: bool = Query(True, description="Auto-parse natural language hints in query when no boolean ops are used"),
     exclude: Optional[str] = Query(None, description="Comma-separated title keywords to exclude"),
     skills: Optional[str] = Query(None, description="Comma-separated required skills (e.g. 'Python,FastAPI')"),
     department: Optional[str] = Query(None, description="Comma-separated department/function filter"),
@@ -207,45 +266,56 @@ async def search_jobs(
     posted_after: Optional[str] = Query(None, description="ISO date/datetime or relative like '24h', '7d'"),
     posted_within_hours: Optional[int] = Query(None, ge=1, description="Only jobs posted within last N hours"),
     posted_within_days: Optional[int] = Query(None, ge=1, description="Only jobs posted within last N days"),
+    max_age_days: Optional[int] = Query(None, ge=1, description="Hide ghost/stale jobs older than N days"),
     max_companies: Optional[int] = Query(None, ge=1, le=500, description="Cap number of companies scanned in live mode"),
     sort_by: Optional[str] = Query(None, description="Sort order: relevance, recent, or salary_desc"),
     collapse_duplicates: bool = Query(False, description="Collapse duplicate postings by dedup_group_id"),
+    include_snippets: bool = Query(False, description="Include FTS5 match snippets when searching"),
+    enrich: bool = Query(False, description="Lazily backfill missing descriptions for top results"),
+    max_age_seconds: Optional[int] = Query(None, ge=60, description="Trigger background SWR refresh if DB is empty"),
+    format: str = Query("json", pattern="^(json|rss)$", description="Response format: json or rss"),
     live: bool = Query(False, description="Set true to sweep live ATS endpoints instead of synced DB"),
     limit: int = Query(25, ge=1, le=100),
+    offset: int = Query(0, ge=0),
     x_api_key: Optional[str] = Header(None),
+    background_tasks: BackgroundTasks = None,
 ):
     """Search for matching jobs in the synced store (instant FTS5) or live across company portals."""
+    eff_query = q if (q and not query) else query
     eff_min_salary = min_salary_inr
     if eff_min_salary is None and min_salary_lpa is not None:
         eff_min_salary = int(min_salary_lpa * 100000)
 
-    is_bool = bool(query and any(op in query for op in (" OR ", " AND ", " NOT ", '"', "(", " -")))
+    is_bool = bool(eff_query and any(op in eff_query for op in (" OR ", " AND ", " NOT ", '"', "(", " -")))
+    nl_flt = parse_nl_query(eff_query) if (smart and eff_query and not is_bool and "," not in eff_query and "/" not in eff_query) else None
+
     flt = JobFilter(
-        raw_query=query if is_bool else None,
-        keywords=None if is_bool else split_query_terms(query),
+        raw_query=eff_query if is_bool else None,
+        keywords=None if is_bool else (nl_flt.keywords if nl_flt else split_query_terms(eff_query)),
         exclude_keywords=split_query_terms(exclude),
-        skills=split_query_terms(skills),
+        skills=split_query_terms(skills) or (nl_flt.skills if nl_flt else None),
         department=split_query_terms(department),
-        locations=split_query_terms(location),
+        locations=split_query_terms(location) or (nl_flt.locations if nl_flt else None),
         include_remote=include_remote,
         country=normalize_filter_value(country),
         companies=[c.strip() for c in company.split(",") if c.strip()] if company else None,
         exclude_companies=[c.strip() for c in exclude_companies.split(",") if c.strip()] if exclude_companies else None,
-        industry=normalize_filter_value(industry),
+        industry=normalize_filter_value(industry) or (nl_flt.industry if nl_flt else None),
         tier=normalize_filter_value(tier),
         ats_type=normalize_filter_value(ats_type),
         portal_type=normalize_filter_value(portal_type),
         is_remote=remote,
-        work_mode=normalize_filter_value(work_mode),
-        job_type=normalize_filter_value(job_type),
-        experience_level=normalize_filter_value(experience_level),
-        min_yoe=min_yoe,
-        max_yoe=max_yoe,
-        visa_sponsored=visa_sponsored,
-        min_salary_inr=eff_min_salary,
+        work_mode=normalize_filter_value(work_mode) or (nl_flt.work_mode if nl_flt else None),
+        job_type=normalize_filter_value(job_type) or (nl_flt.job_type if nl_flt else None),
+        experience_level=normalize_filter_value(experience_level) or (nl_flt.experience_level if nl_flt else None),
+        min_yoe=min_yoe if min_yoe is not None else (nl_flt.min_yoe if nl_flt else None),
+        max_yoe=max_yoe if max_yoe is not None else (nl_flt.max_yoe if nl_flt else None),
+        visa_sponsored=visa_sponsored if visa_sponsored is not None else (nl_flt.visa_sponsored if nl_flt else None),
+        min_salary_inr=eff_min_salary if eff_min_salary is not None else (nl_flt.min_salary_inr if nl_flt else None),
         posted_after=posted_after,
-        posted_within_hours=posted_within_hours,
-        posted_within_days=posted_within_days,
+        posted_within_hours=posted_within_hours or (nl_flt.posted_within_hours if nl_flt else None),
+        posted_within_days=posted_within_days or (nl_flt.posted_within_days if nl_flt else None),
+        max_age_days=max_age_days,
         max_companies=max_companies,
     )
 
@@ -256,7 +326,7 @@ async def search_jobs(
             jobs.sort(key=lambda j: (j.max_salary_inr or j.min_salary_inr or 0, j.posted_date or ""), reverse=True)
         else:
             jobs.sort(key=lambda j: j.posted_date or j.scraped_at or "", reverse=True)
-        return {"query": query, "mode": "live", "count": len(jobs), "jobs": [j.to_dict() for j in jobs]}
+        return {"query": eff_query, "mode": "live", "count": len(jobs), "jobs": [j.to_dict() for j in jobs]}
 
     matching_ids = _matching_company_ids(flt)
     rows = await asyncio.to_thread(
@@ -264,11 +334,122 @@ async def search_jobs(
         job_filter=flt,
         status="live",
         limit=limit,
+        offset=offset,
         sort_by=sort_by,
         matching_company_ids=matching_ids,
         collapse_duplicates=collapse_duplicates,
+        include_snippets=include_snippets,
     )
-    return {"query": query, "mode": "synced_db", "count": len(rows), "jobs": rows}
+
+    if enrich and rows:
+        missing_ids = [r["id"] for r in rows[:5] if not (r.get("description") or "").strip()]
+        if missing_ids:
+            await scraper.backfill_descriptions_async(missing_ids)
+            rows = await asyncio.to_thread(
+                store.query_jobs,
+                job_filter=flt,
+                status="live",
+                limit=limit,
+                offset=offset,
+                sort_by=sort_by,
+                matching_company_ids=matching_ids,
+                collapse_duplicates=collapse_duplicates,
+                include_snippets=include_snippets,
+            )
+
+    if max_age_seconds is not None and not rows and background_tasks is not None:
+        with _SYNC_LOCK:
+            global _SYNC_ACTIVE
+            if not _SYNC_ACTIVE:
+                _SYNC_ACTIVE = True
+                background_tasks.add_task(_run_guarded_sync, JobFilter(tier=flt.tier or 1, max_companies=20))
+
+    if format == "rss":
+        items_xml = "\n".join(
+            f"<item><title>{xml_escape(str(r.get('title','')))} - {xml_escape(str(r.get('company','')))}</title>"
+            f"<link>{xml_escape(str(r.get('url','')))}</link>"
+            f"<guid>{xml_escape(str(r.get('id','')))}</guid>"
+            f"<description>{xml_escape(str(r.get('summary') or r.get('location') or ''))}</description></item>"
+            for r in rows
+        )
+        rss = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<rss version="2.0"><channel><title>JobScrap Feed</title>'
+            '<description>Direct ATS Job Openings</description>'
+            f"{items_xml}</channel></rss>"
+        )
+        return Response(content=rss, media_type="application/rss+xml")
+
+    return {"query": eff_query, "mode": "synced_db", "count": len(rows), "jobs": rows}
+
+
+@app.get("/jobs/{job_id}/details")
+async def get_job_details(job_id: str):
+    """Fetch and cache full job description & enriched fields on demand."""
+    row = await asyncio.to_thread(store.get_job, job_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if not (row.get("description") or "").strip():
+        await scraper.backfill_descriptions_async([job_id])
+        row = await asyncio.to_thread(store.get_job, job_id)
+    return row
+
+
+@app.post("/match")
+async def match_resume_to_jobs(
+    payload: dict = Body(..., examples=[{"resume_text": "Backend Python FastAPI Kubernetes 3 years experience Bengaluru", "limit": 20}]),
+):
+    """Score and rank live jobs against a candidate resume or skill profile."""
+    resume_text = str(payload.get("resume_text") or "")
+    skills = payload.get("skills") or (extract_skills("Resume", resume_text) if resume_text else [])
+    yoe = payload.get("yoe")
+    if yoe is None and resume_text:
+        yoe, _ = extract_yoe("", resume_text)
+    location = payload.get("location")
+    limit = min(max(int(payload.get("limit", 20)), 1), 100)
+
+    flt = JobFilter(
+        locations=split_query_terms(location) if location else None,
+        include_remote=True,
+        work_mode=normalize_filter_value(payload.get("work_mode")),
+    )
+    rows = await asyncio.to_thread(store.query_jobs, job_filter=flt, status="live", limit=max(limit * 3, 60))
+    scored = []
+    for r in rows:
+        m = score_job_match(r, candidate_skills=skills, candidate_yoe=yoe, candidate_location=location)
+        scored.append({**r, **m})
+    scored.sort(key=lambda x: x["match_score"], reverse=True)
+    return {
+        "extracted_skills": skills,
+        "extracted_yoe": yoe,
+        "count": len(scored[:limit]),
+        "jobs": scored[:limit],
+    }
+
+
+@app.post("/watches")
+async def create_watch(
+    payload: dict = Body(..., examples=[{"name": "Remote Python", "webhook_url": "https://discord.com/api/webhooks/...", "filter": {"keywords": ["Python"], "work_mode": "remote"}}]),
+):
+    """Register a saved-search webhook alert evaluated on every sync."""
+    webhook_url = str(payload.get("webhook_url") or "").strip()
+    if not webhook_url:
+        raise HTTPException(status_code=400, detail="'webhook_url' is required")
+    name = str(payload.get("name") or "Job Watch").strip()
+    flt_dict = payload.get("filter") or {}
+    return await asyncio.to_thread(store.add_watch, name, flt_dict, webhook_url)
+
+
+@app.get("/watches")
+async def get_watches():
+    return {"watches": await asyncio.to_thread(store.list_watches)}
+
+
+@app.delete("/watches/{watch_id}")
+async def remove_watch(watch_id: str):
+    if not await asyncio.to_thread(store.delete_watch, watch_id):
+        raise HTTPException(status_code=404, detail="Watch not found")
+    return {"deleted": watch_id}
 
 
 @app.post("/search/nl")

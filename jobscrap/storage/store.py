@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
+import uuid
 
 from jobscrap.core.models import (
     JobFilter,
@@ -71,6 +72,7 @@ class JobStore:
                 url TEXT NOT NULL,
                 description TEXT,
                 is_remote INTEGER DEFAULT 0,
+                work_mode TEXT DEFAULT 'onsite',
                 job_type TEXT DEFAULT 'fulltime',
                 experience_level TEXT DEFAULT 'mid',
                 department TEXT,
@@ -96,6 +98,7 @@ class JobStore:
                 "source_type": "ALTER TABLE jobs ADD COLUMN source_type TEXT NOT NULL DEFAULT 'ats';",
                 "company_id": "ALTER TABLE jobs ADD COLUMN company_id TEXT;",
                 "is_remote": "ALTER TABLE jobs ADD COLUMN is_remote INTEGER DEFAULT 0;",
+                "work_mode": "ALTER TABLE jobs ADD COLUMN work_mode TEXT DEFAULT 'onsite';",
                 "department": "ALTER TABLE jobs ADD COLUMN department TEXT;",
                 "first_seen_at": "ALTER TABLE jobs ADD COLUMN first_seen_at TEXT;",
                 "last_seen_at": "ALTER TABLE jobs ADD COLUMN last_seen_at TEXT;",
@@ -116,6 +119,17 @@ class JobStore:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_first_seen ON jobs(first_seen_at);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_country ON jobs(country);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_work_mode ON jobs(work_mode);")
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS watches (
+                id TEXT PRIMARY KEY,
+                name TEXT,
+                filter_json TEXT NOT NULL,
+                webhook_url TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                last_notified_at TEXT
+            );
+            """)
 
             fts_existed = bool(
                 conn.execute(
@@ -286,13 +300,13 @@ class JobStore:
                     """
                     INSERT INTO jobs (
                         id, source, source_type, company, company_id, title, location, url,
-                        description, is_remote, job_type, experience_level, department,
+                        description, is_remote, work_mode, job_type, experience_level, department,
                         posted_date, first_seen_at, last_seen_at, scraped_at, status,
                         dedup_group_id, min_salary_inr, max_salary_inr,
                         skills, min_yoe, max_yoe, visa_sponsored, country, summary
                     ) VALUES (
                         :id, :source, :source_type, :company, :company_id, :title, :location, :url,
-                        :description, :is_remote, :job_type, :experience_level, :department,
+                        :description, :is_remote, :work_mode, :job_type, :experience_level, :department,
                         :posted_date, :first_seen_at, :last_seen_at, :scraped_at, 'live',
                         :dedup_group_id, :min_salary_inr, :max_salary_inr,
                         :skills, :min_yoe, :max_yoe, :visa_sponsored, :country, :summary
@@ -302,6 +316,7 @@ class JobStore:
                         url=excluded.url,
                         description=excluded.description,
                         is_remote=excluded.is_remote,
+                        work_mode=excluded.work_mode,
                         job_type=excluded.job_type,
                         experience_level=excluded.experience_level,
                         department=excluded.department,
@@ -330,6 +345,7 @@ class JobStore:
                         "url": job.url,
                         "description": job.description,
                         "is_remote": 1 if job.is_remote else 0,
+                        "work_mode": job.work_mode or ("remote" if job.is_remote else "onsite"),
                         "job_type": job.job_type,
                         "experience_level": job.experience_level,
                         "department": job.department,
@@ -385,6 +401,7 @@ class JobStore:
         sort_by: Optional[str] = None,
         matching_company_ids: Optional[List[str]] = None,
         collapse_duplicates: bool = False,
+        include_snippets: bool = False,
     ) -> List[Dict[str, Any]]:
         """Query persisted jobs with FTS5 BM25 ranking and parameterized SQL filters."""
         placeholders = ",".join("?" for _ in VALID_ATS_SOURCES)
@@ -496,16 +513,11 @@ class JobStore:
 
             wms = split_multi_values(job_filter.work_mode)
             if wms:
-                wm_sub = []
-                for wm in wms:
-                    if wm == "remote":
-                        wm_sub.append("(j.is_remote = 1 OR LOWER(j.title || ' ' || COALESCE(j.location, '') || ' ' || COALESCE(j.description, '')) LIKE '%remote%' OR LOWER(j.title || ' ' || COALESCE(j.description, '')) LIKE '%wfh%')")
-                    elif wm == "hybrid":
-                        wm_sub.append("LOWER(j.title || ' ' || COALESCE(j.location, '') || ' ' || COALESCE(j.description, '')) LIKE '%hybrid%'")
-                    elif wm == "onsite":
-                        wm_sub.append("(j.is_remote = 0 AND LOWER(j.title || ' ' || COALESCE(j.location, '') || ' ' || COALESCE(j.description, '')) NOT LIKE '%remote%' AND LOWER(j.title || ' ' || COALESCE(j.location, '') || ' ' || COALESCE(j.description, '')) NOT LIKE '%hybrid%')")
-                if wm_sub:
-                    clauses.append("(" + " OR ".join(wm_sub) + ")")
+                wm_ph = ",".join("?" for _ in wms)
+                clauses.append(
+                    f"(LOWER(COALESCE(j.work_mode, CASE WHEN j.is_remote = 1 THEN 'remote' ELSE 'onsite' END)) IN ({wm_ph}))"
+                )
+                params.extend(wms)
 
             jts = split_multi_values(job_filter.job_type)
             if jts:
@@ -538,7 +550,7 @@ class JobStore:
             cutoff = compute_posted_after(
                 job_filter.posted_after,
                 job_filter.posted_within_hours,
-                job_filter.posted_within_days,
+                job_filter.posted_within_days or job_filter.max_age_days,
             )
             if cutoff:
                 clauses.append(
@@ -556,8 +568,9 @@ class JobStore:
             order_sql = "COALESCE(j.posted_date, j.first_seen_at, j.scraped_at) DESC"
 
         group_sql = "GROUP BY COALESCE(j.dedup_group_id, j.id)" if collapse_duplicates else ""
+        snippet_col = ", snippet(jobs_fts, 4, '<b>', '</b>', '...', 24) AS snippet" if (include_snippets and join_fts) else ""
         sql_query = f"""
-            SELECT j.* FROM jobs j
+            SELECT j.*{snippet_col} FROM jobs j
             {join_fts}
             WHERE {where_sql}
             {group_sql}
@@ -598,9 +611,22 @@ class JobStore:
                         fs_dt = datetime.fromisoformat(str(first_seen).replace("Z", "+00:00"))
                         if fs_dt.tzinfo is None:
                             fs_dt = fs_dt.replace(tzinfo=timezone.utc)
-                        d["age_days"] = max(0, (now_dt - fs_dt).days)
+                        age_days = max(0, (now_dt - fs_dt).days)
+                        d["age_days"] = age_days
+                        # Deterministic hiring likelihood & ghost-job risk from age + posted_date
+                        score = 95
+                        if age_days >= 60:
+                            score -= 45
+                        elif age_days >= 30:
+                            score -= 20
+                        if not d.get("posted_date"):
+                            score -= 10
+                        d["hiring_likelihood_score"] = max(10, score)
+                        d["ghost_risk"] = "high" if score < 55 else ("medium" if score < 80 else "low")
                     except Exception:
                         d["age_days"] = None
+                        d["hiring_likelihood_score"] = 70
+                        d["ghost_risk"] = "medium"
                 out.append(d)
             return out
 
@@ -663,6 +689,77 @@ class JobStore:
                 (cutoff, cutoff, limit),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            if isinstance(d.get("skills"), str):
+                try:
+                    d["skills"] = json.loads(d["skills"])
+                except Exception:
+                    d["skills"] = []
+            return d
+
+    def update_job_description(
+        self,
+        job_id: str,
+        description: str,
+        skills: List[str],
+        min_yoe: Optional[int],
+        max_yoe: Optional[int],
+        visa_sponsored: Optional[bool],
+        summary: str,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE jobs SET
+                    description = ?,
+                    skills = ?,
+                    min_yoe = COALESCE(?, min_yoe),
+                    max_yoe = COALESCE(?, max_yoe),
+                    visa_sponsored = COALESCE(?, visa_sponsored),
+                    summary = ?
+                WHERE id = ?
+                """,
+                (
+                    description,
+                    json.dumps(skills or []),
+                    min_yoe,
+                    max_yoe,
+                    None if visa_sponsored is None else (1 if visa_sponsored else 0),
+                    summary,
+                    job_id,
+                ),
+            )
+
+    def add_watch(self, name: str, filter_dict: Dict[str, Any], webhook_url: str) -> Dict[str, Any]:
+        wid = str(uuid.uuid4())[:8]
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO watches (id, name, filter_json, webhook_url, created_at) VALUES (?, ?, ?, ?, ?)",
+                (wid, name, json.dumps(filter_dict), webhook_url, now),
+            )
+        return {"id": wid, "name": name, "filter": filter_dict, "webhook_url": webhook_url, "created_at": now}
+
+    def list_watches(self) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM watches ORDER BY created_at DESC").fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["filter"] = json.loads(d.pop("filter_json"))
+                out.append(d)
+            return out
+
+    def delete_watch(self, watch_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM watches WHERE id = ?", (watch_id,))
+            return cur.rowcount > 0
 
     def stats(self) -> Dict[str, Any]:
         with self._connect() as conn:

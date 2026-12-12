@@ -23,3 +23,8 @@ class ParsingError(JobScrapError):
 class RateLimitError(NetworkError):
     """Raised when encountering HTTP 429 Too Many Requests."""
     pass
+
+
+class NotModifiedError(NetworkError):
+    """Raised when a conditional GET returns HTTP 304 Not Modified."""
+    pass

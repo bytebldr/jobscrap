@@ -18,7 +18,8 @@
       "mumbai",
       "uhni",
       "wealthmanagement"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "aavas-financiers",
@@ -39,7 +40,8 @@
       "housingfinance",
       "jaipur",
       "mortgage"
-    ]
+    ],
+    "canonical_industry": "PropTech & Real Estate"
   },
   {
     "id": "abb-india",
@@ -59,7 +61,8 @@
       "custom",
       "electrification",
       "robotics"
-    ]
+    ],
+    "canonical_industry": "AI & ML"
   },
   {
     "id": "acc-limited",
@@ -80,7 +83,8 @@
       "concrete",
       "custom",
       "mumbai"
-    ]
+    ],
+    "canonical_industry": "Manufacturing & Industrial"
   },
   {
     "id": "adani-energy-solutions",
@@ -100,7 +104,8 @@
       "grid",
       "smartmetering",
       "transmission"
-    ]
+    ],
+    "canonical_industry": "SaaS & Cloud"
   },
   {
     "id": "adani-enterprises",
@@ -121,7 +126,8 @@
       "custom",
       "datacenters",
       "infrastructure"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "adani-green-energy",
@@ -143,7 +149,8 @@
       "renewables",
       "solar",
       "wind"
-    ]
+    ],
+    "canonical_industry": "CleanTech & Energy"
   },
   {
     "id": "adani-ports-and-sez",
@@ -164,7 +171,8 @@
       "logistics",
       "maritime",
       "ports"
-    ]
+    ],
+    "canonical_industry": "SaaS & Cloud"
   },
   {
     "id": "adani-power",
@@ -184,7 +192,8 @@
       "energy",
       "power",
       "utilities"
-    ]
+    ],
+    "canonical_industry": "CleanTech & Energy"
   },
   {
     "id": "adani-total-gas",
@@ -205,7 +214,8 @@
       "energy",
       "gas",
       "utilities"
-    ]
+    ],
+    "canonical_industry": "CleanTech & Energy"
   },
   {
     "id": "aditya-birla-capital",
@@ -227,7 +237,8 @@
       "insurance",
       "mumbai",
       "nbfc"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "aditya-birla-fashion-retail",
@@ -248,7 +259,8 @@
       "fashion",
       "mumbai",
       "retail"
-    ]
+    ],
+    "canonical_industry": "E-Commerce & Retail"
   },
   {
     "id": "ambuja-cements",
@@ -269,7 +281,8 @@
       "construction",
       "custom",
       "mumbai"
-    ]
+    ],
+    "canonical_industry": "Manufacturing & Industrial"
   },
   {
     "id": "apollo-hospitals",
@@ -289,7 +302,8 @@
       "healthcare",
       "hospitals",
       "pharmacy"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "aptus-value-housing",
@@ -310,7 +324,8 @@
       "housingfinance",
       "mortgage",
       "nbfc"
-    ]
+    ],
+    "canonical_industry": "PropTech & Real Estate"
   },
   {
     "id": "ashok-leyland",
@@ -331,7 +346,8 @@
       "custom",
       "defense",
       "hinduja"
-    ]
+    ],
+    "canonical_industry": "LegalTech & GovTech"
   },
   {
     "id": "asian-paints",
@@ -352,7 +368,8 @@
       "homedecor",
       "mumbai",
       "paints"
-    ]
+    ],
+    "canonical_industry": "Manufacturing & Industrial"
   },
   {
     "id": "au-small-finance-bank",
@@ -373,7 +390,8 @@
       "jaipur",
       "msme",
       "smallfinancebank"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "avenue-supermarts",
@@ -393,7 +411,8 @@
       "mumbai",
       "retail",
       "supermarkets"
-    ]
+    ],
+    "canonical_industry": "E-Commerce & Retail"
   },
   {
     "id": "axis-bank",
@@ -414,7 +433,8 @@
       "custom",
       "mumbai",
       "retailbanking"
-    ]
+    ],
+    "canonical_industry": "FinTech"
   },
   {
     "id": "bajaj-allianz-general-insurance",
@@ -435,7 +455,8 @@
       "healthinsurance",
       "insurance",
       "pune"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "bajaj-auto",
@@ -456,7 +477,8 @@
       "manufacturing",
       "pune",
       "twowheeler"
-    ]
+    ],
+    "canonical_industry": "Mobility & EV"
   },
   {
     "id": "bajaj-finance",
@@ -477,7 +499,8 @@
       "emicards",
       "nbfc",
       "pune"
-    ]
+    ],
+    "canonical_industry": "FinTech"
   },
   {
     "id": "bajaj-finserv",
@@ -498,7 +521,8 @@
       "nbfc",
       "pune",
       "wealthmanagement"
-    ]
+    ],
+    "canonical_industry": "FinTech"
   },
   {
     "id": "bajaj-housing-finance",
@@ -519,7 +543,8 @@
       "lending",
       "mortgage",
       "pune"
-    ]
+    ],
+    "canonical_industry": "FinTech"
   },
   {
     "id": "bandhan-bank",
@@ -540,7 +565,8 @@
       "inclusivity",
       "kolkata",
       "microfinance"
-    ]
+    ],
+    "canonical_industry": "FinTech"
   },
   {
     "id": "bank-of-baroda",
@@ -561,7 +587,8 @@
       "custom",
       "mumbai",
       "publicsector"
-    ]
+    ],
+    "canonical_industry": "LegalTech & GovTech"
   },
   {
     "id": "times-group",
@@ -582,7 +609,8 @@
       "media",
       "mumbai",
       "publishing"
-    ]
+    ],
+    "canonical_industry": "Gaming & Media"
   },
   {
     "id": "bharat-forge",
@@ -603,7 +631,8 @@
       "forging",
       "manufacturing",
       "pune"
-    ]
+    ],
+    "canonical_industry": "Mobility & EV"
   },
   {
     "id": "bharti-airtel",
@@ -624,7 +653,8 @@
       "ncr",
       "payments",
       "telecom"
-    ]
+    ],
+    "canonical_industry": "FinTech"
   },
   {
     "id": "biocon",
@@ -644,7 +674,8 @@
       "biotech",
       "custom",
       "insulin"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "britannia-industries",
@@ -664,7 +695,8 @@
       "custom",
       "fmcg",
       "food"
-    ]
+    ],
+    "canonical_industry": "FoodTech & AgriTech"
   },
   {
     "id": "bse-india",
@@ -685,7 +717,8 @@
       "marketinfrastructure",
       "mumbai",
       "stockexchange"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "canara-bank",
@@ -705,7 +738,8 @@
       "bfsi",
       "custom",
       "publicsector"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "care-health-insurance",
@@ -725,7 +759,8 @@
       "custom",
       "healthinsurance",
       "ncr"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "cdsl-india",
@@ -746,7 +781,8 @@
       "depository",
       "marketinfrastructure",
       "mumbai"
-    ]
+    ],
+    "canonical_industry": "Technology"
   },
   {
     "id": "cholamandalam-investment",
@@ -767,7 +803,8 @@
       "msme",
       "nbfc",
       "vehiclefinance"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "cipla",
@@ -787,7 +824,8 @@
       "mumbai",
       "pharma",
       "respiratory"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "cams-india",
@@ -808,7 +846,8 @@
       "fintech",
       "mutualfunds",
       "rta"
-    ]
+    ],
+    "canonical_industry": "Technology"
   },
   {
     "id": "creditaccess-grameen",
@@ -829,7 +868,8 @@
       "inclusivity",
       "microfinance",
       "nbfc"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "cummins-india",
@@ -849,7 +889,8 @@
       "industrial",
       "powergeneration",
       "pune"
-    ]
+    ],
+    "canonical_industry": "CleanTech & Energy"
   },
   {
     "id": "dabur-india",
@@ -869,7 +910,8 @@
       "fmcg",
       "healthcare",
       "ncr"
-    ]
+    ],
+    "canonical_industry": "Consumer & Social"
   },
   {
     "id": "dalmia-bharat",
@@ -889,7 +931,8 @@
       "custom",
       "manufacturing",
       "ncr"
-    ]
+    ],
+    "canonical_industry": "Manufacturing & Industrial"
   },
   {
     "id": "dlf-limited",
@@ -909,7 +952,8 @@
       "luxury",
       "ncr",
       "realestate"
-    ]
+    ],
+    "canonical_industry": "PropTech & Real Estate"
   },
   {
     "id": "edelweiss-financial-services",
@@ -930,7 +974,8 @@
       "bfsi",
       "custom",
       "mumbai"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "eicher-motors",
@@ -951,7 +996,8 @@
       "motorcycles",
       "ncr",
       "royalenfield"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "exim-bank-india",
@@ -972,7 +1018,8 @@
       "mumbai",
       "sovereign",
       "tradefinance"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "federal-bank",
@@ -992,7 +1039,8 @@
       "custom",
       "fintechpartnerships",
       "remittance"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "five-star-business-finance",
@@ -1013,7 +1061,8 @@
       "nbfc",
       "securedloans",
       "smallbusiness"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "gic-re",
@@ -1034,7 +1083,8 @@
       "publicsector",
       "reinsurance",
       "underwriting"
-    ]
+    ],
+    "canonical_industry": "Enterprise Software"
   },
   {
     "id": "godrej-consumer-products",
@@ -1055,7 +1105,8 @@
       "homecare",
       "mumbai",
       "personalcare"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "godrej-industries",
@@ -1076,7 +1127,8 @@
       "fmcg",
       "godrej",
       "mumbai"
-    ]
+    ],
+    "canonical_industry": "CleanTech & Energy"
   },
   {
     "id": "godrej-properties",
@@ -1097,7 +1149,8 @@
       "mumbai",
       "realestate",
       "residential"
-    ]
+    ],
+    "canonical_industry": "PropTech & Real Estate"
   },
   {
     "id": "grasim-industries",
@@ -1119,7 +1172,8 @@
       "mumbai",
       "paints",
       "textiles"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "havells-india",
@@ -1140,7 +1194,8 @@
       "fmeg",
       "lighting",
       "ncr"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "hdfc-amc",
@@ -1161,7 +1216,8 @@
       "mumbai",
       "mutualfunds",
       "wealthmanagement"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "hdfc-bank",
@@ -1182,7 +1238,8 @@
       "custom",
       "mumbai",
       "retailbanking"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "hdfc-ergo",
@@ -1203,7 +1260,8 @@
       "generalinsurance",
       "healthinsurance",
       "mumbai"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "hdfc-life",
@@ -1224,7 +1282,8 @@
       "mumbai",
       "protection",
       "retirement"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "hero-motocorp",
@@ -1245,7 +1304,8 @@
       "manufacturing",
       "motorcycles",
       "ncr"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "hindalco-industries",
@@ -1267,7 +1327,8 @@
       "manufacturing",
       "metals",
       "mumbai"
-    ]
+    ],
+    "canonical_industry": "Manufacturing & Industrial"
   },
   {
     "id": "hindustan-zinc",
@@ -1288,7 +1349,8 @@
       "silver",
       "udaipur",
       "vedanta"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "home-first-finance",
@@ -1309,7 +1371,8 @@
       "housingfinance",
       "mortgage",
       "mumbai"
-    ]
+    ],
+    "canonical_industry": "PropTech & Real Estate"
   },
   {
     "id": "honeywell-india",
@@ -1330,7 +1393,8 @@
       "custom",
       "industrialsoftware",
       "pune"
-    ]
+    ],
+    "canonical_industry": "Mobility & EV"
   },
   {
     "id": "icici-bank",
@@ -1351,7 +1415,8 @@
       "custom",
       "mumbai",
       "retailbanking"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "icici-lombard",
@@ -1372,7 +1437,8 @@
       "healthinsurance",
       "icici",
       "mumbai"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "icici-prudential-amc",
@@ -1394,7 +1460,8 @@
       "mumbai",
       "mutualfunds",
       "wealth"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "icici-prudential-life",
@@ -1415,7 +1482,8 @@
       "lifeinsurance",
       "mumbai",
       "protection"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "icici-securities",
@@ -1437,7 +1505,8 @@
       "icici",
       "investmentbanking",
       "mumbai"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "idfc-first-bank",
@@ -1458,7 +1527,8 @@
       "fintech",
       "mumbai",
       "retailbanking"
-    ]
+    ],
+    "canonical_industry": "E-Commerce & Retail"
   },
   {
     "id": "iifl-finance",
@@ -1479,7 +1549,8 @@
       "mumbai",
       "nbfc",
       "retiallending"
-    ]
+    ],
+    "canonical_industry": "FinTech"
   },
   {
     "id": "incred-financial-services",
@@ -1500,7 +1571,8 @@
       "fintech",
       "mumbai",
       "nbfc"
-    ]
+    ],
+    "canonical_industry": "FinTech"
   },
   {
     "id": "irfc",
@@ -1521,7 +1593,8 @@
       "ncr",
       "publicsector",
       "railways"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "indus-towers",
@@ -1541,7 +1614,8 @@
       "ncr",
       "telecom",
       "towers"
-    ]
+    ],
+    "canonical_industry": "SaaS & Cloud"
   },
   {
     "id": "indusind-bank",
@@ -1561,7 +1635,8 @@
       "consumerfinance",
       "custom",
       "mumbai"
-    ]
+    ],
+    "canonical_industry": "Consumer & Social"
   },
   {
     "id": "itc-limited",
@@ -1582,7 +1657,8 @@
       "fmcg",
       "hospitality",
       "kolkata"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "jio-financial-services",
@@ -1603,7 +1679,8 @@
       "mumbai",
       "nbfc",
       "wealthtech"
-    ]
+    ],
+    "canonical_industry": "FinTech"
   },
   {
     "id": "jm-financial",
@@ -1624,7 +1701,8 @@
       "investmentbanking",
       "mumbai",
       "realestatefinance"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "jsw-energy",
@@ -1646,7 +1724,8 @@
       "power",
       "renewables",
       "utilities"
-    ]
+    ],
+    "canonical_industry": "CleanTech & Energy"
   },
   {
     "id": "jsw-steel",
@@ -1668,7 +1747,8 @@
       "metals",
       "mumbai",
       "steel"
-    ]
+    ],
+    "canonical_industry": "Manufacturing & Industrial"
   },
   {
     "id": "kfintech",
@@ -1690,7 +1770,8 @@
       "hyderabad",
       "rta",
       "saas"
-    ]
+    ],
+    "canonical_industry": "SaaS & Cloud"
   },
   {
     "id": "kotak-mahindra-bank",
@@ -1710,7 +1791,8 @@
       "custom",
       "mumbai",
       "wealthmanagement"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "kotak-life-insurance",
@@ -1731,7 +1813,8 @@
       "lifeinsurance",
       "mumbai",
       "protection"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "lt-finance",
@@ -1753,7 +1836,8 @@
       "mumbai",
       "nbfc",
       "retailfinance"
-    ]
+    ],
+    "canonical_industry": "SaaS & Cloud"
   },
   {
     "id": "lt-technology-services",
@@ -1775,7 +1859,8 @@
       "ernd",
       "iot",
       "lnt"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "larsen-and-toubro",
@@ -1797,7 +1882,8 @@
       "epc",
       "infrastructure",
       "mumbai"
-    ]
+    ],
+    "canonical_industry": "SaaS & Cloud"
   },
   {
     "id": "lic-india",
@@ -1818,7 +1904,8 @@
       "mumbai",
       "publicsector",
       "sovereign"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "macrotech-developers",
@@ -1838,7 +1925,8 @@
       "mumbai",
       "realestate",
       "residential"
-    ]
+    ],
+    "canonical_industry": "Manufacturing & Industrial"
   },
   {
     "id": "mahindra-and-mahindra",
@@ -1859,7 +1947,8 @@
       "mobility",
       "mumbai",
       "tractors"
-    ]
+    ],
+    "canonical_industry": "Mobility & EV"
   },
   {
     "id": "mahindra-finance",
@@ -1881,7 +1970,8 @@
       "nbfc",
       "rurallending",
       "vehicleloans"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "manappuram-finance",
@@ -1902,7 +1992,8 @@
       "kerala",
       "microfinance",
       "nbfc"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "marico",
@@ -1922,7 +2013,8 @@
       "fmcg",
       "mumbai",
       "personalcare"
-    ]
+    ],
+    "canonical_industry": "Consumer & Social"
   },
   {
     "id": "max-financial-services",
@@ -1942,7 +2034,8 @@
       "financialservices",
       "lifeinsurance",
       "ncr"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "max-life-insurance",
@@ -1962,7 +2055,8 @@
       "lifeinsurance",
       "ncr",
       "termplans"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "motilal-oswal",
@@ -1983,7 +2077,8 @@
       "custom",
       "mumbai",
       "wealthmanagement"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "mcx-india",
@@ -2004,7 +2099,8 @@
       "derivatives",
       "mumbai",
       "trading"
-    ]
+    ],
+    "canonical_industry": "CleanTech & Energy"
   },
   {
     "id": "muthoot-finance",
@@ -2025,7 +2121,8 @@
       "kerala",
       "nbfc",
       "retailcredit"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "nabard",
@@ -2046,7 +2143,8 @@
       "mumbai",
       "ruraldevelopment",
       "sovereign"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "nsdl-india",
@@ -2067,7 +2165,8 @@
       "depository",
       "marketinfrastructure",
       "mumbai"
-    ]
+    ],
+    "canonical_industry": "SaaS & Cloud"
   },
   {
     "id": "nse-india",
@@ -2088,7 +2187,8 @@
       "derivatives",
       "mumbai",
       "stockexchange"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "network18",
@@ -2109,7 +2209,8 @@
       "mumbai",
       "news",
       "ott"
-    ]
+    ],
+    "canonical_industry": "Gaming & Media"
   },
   {
     "id": "nippon-life-india-amc",
@@ -2130,7 +2231,8 @@
       "etf",
       "mumbai",
       "mutualfunds"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "niva-bupa-health-insurance",
@@ -2150,7 +2252,8 @@
       "familyplans",
       "healthinsurance",
       "ncr"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "northern-arc-capital",
@@ -2171,7 +2274,8 @@
       "inclusivity",
       "nbfc",
       "structuredfinance"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "nuvama-wealth",
@@ -2192,7 +2296,8 @@
       "familyoffice",
       "mumbai",
       "wealthmanagement"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "oberoi-realty",
@@ -2212,7 +2317,8 @@
       "luxury",
       "mumbai",
       "realestate"
-    ]
+    ],
+    "canonical_industry": "E-Commerce & Retail"
   },
   {
     "id": "oxyzo-financial-services",
@@ -2233,7 +2339,8 @@
       "nbfc",
       "ncr",
       "smecredit"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "pidilite-industries",
@@ -2254,7 +2361,8 @@
       "custom",
       "fevicol",
       "mumbai"
-    ]
+    ],
+    "canonical_industry": "PropTech & Real Estate"
   },
   {
     "id": "piramal-finance",
@@ -2276,7 +2384,8 @@
       "mumbai",
       "nbfc",
       "piramal"
-    ]
+    ],
+    "canonical_industry": "PropTech & Real Estate"
   },
   {
     "id": "piramal-enterprises",
@@ -2298,7 +2407,8 @@
       "mumbai",
       "nbfc",
       "piramal"
-    ]
+    ],
+    "canonical_industry": "FinTech"
   },
   {
     "id": "pnb-housing-finance",
@@ -2318,7 +2428,8 @@
       "housingfinance",
       "mortgage",
       "ncr"
-    ]
+    ],
+    "canonical_industry": "E-Commerce & Retail"
   },
   {
     "id": "polycab-india",
@@ -2338,7 +2449,8 @@
       "electricals",
       "fmeg",
       "mumbai"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "poonawalla-fincorp",
@@ -2359,7 +2471,8 @@
       "msme",
       "nbfc",
       "pune"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "power-finance-corporation",
@@ -2381,7 +2494,8 @@
       "ncr",
       "powerfinancing",
       "publicsector"
-    ]
+    ],
+    "canonical_industry": "SaaS & Cloud"
   },
   {
     "id": "prestige-estates",
@@ -2401,7 +2515,8 @@
       "realestate",
       "techparks",
       "townships"
-    ]
+    ],
+    "canonical_industry": "E-Commerce & Retail"
   },
   {
     "id": "punjab-national-bank",
@@ -2421,7 +2536,8 @@
       "custom",
       "ncr",
       "publicsector"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "pvr-inox",
@@ -2441,7 +2557,8 @@
       "entertainment",
       "multiplex",
       "ncr"
-    ]
+    ],
+    "canonical_industry": "Gaming & Media"
   },
   {
     "id": "rec-limited",
@@ -2463,7 +2580,8 @@
       "ncr",
       "power",
       "publicsector"
-    ]
+    ],
+    "canonical_industry": "SaaS & Cloud"
   },
   {
     "id": "reliance-industries",
@@ -2485,7 +2603,8 @@
       "petrochemicals",
       "retail",
       "telecom"
-    ]
+    ],
+    "canonical_industry": "E-Commerce & Retail"
   },
   {
     "id": "reliance-jio",
@@ -2507,7 +2626,8 @@
       "digital",
       "mumbai",
       "telecom"
-    ]
+    ],
+    "canonical_industry": "Telecom & Networking"
   },
   {
     "id": "reliance-retail",
@@ -2528,7 +2648,8 @@
       "mumbai",
       "retail",
       "supplychain"
-    ]
+    ],
+    "canonical_industry": "E-Commerce & Retail"
   },
   {
     "id": "sbi-cards",
@@ -2549,7 +2670,8 @@
       "ncr",
       "payments",
       "sbi"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "sbi-general-insurance",
@@ -2570,7 +2692,8 @@
       "healthinsurance",
       "mumbai",
       "sbi"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "sbi-life-insurance",
@@ -2591,7 +2714,8 @@
       "mumbai",
       "pensions",
       "sbi"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "sbi-funds-management",
@@ -2613,7 +2737,8 @@
       "mumbai",
       "mutualfunds",
       "sbi"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "schneider-electric-india",
@@ -2634,7 +2759,8 @@
       "energymanagement",
       "iot",
       "ncr"
-    ]
+    ],
+    "canonical_industry": "Enterprise Software"
   },
   {
     "id": "shree-cement",
@@ -2654,7 +2780,8 @@
       "custom",
       "kolkata",
       "manufacturing"
-    ]
+    ],
+    "canonical_industry": "Manufacturing & Industrial"
   },
   {
     "id": "shriram-finance",
@@ -2676,7 +2803,8 @@
       "msme",
       "mumbai",
       "nbfc"
-    ]
+    ],
+    "canonical_industry": "E-Commerce & Retail"
   },
   {
     "id": "siemens-india",
@@ -2696,7 +2824,8 @@
       "infrastructure",
       "mobility",
       "mumbai"
-    ]
+    ],
+    "canonical_industry": "SaaS & Cloud"
   },
   {
     "id": "sidbi",
@@ -2717,7 +2846,8 @@
       "msme",
       "mumbai",
       "sovereign"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "star-health-insurance",
@@ -2738,7 +2868,8 @@
       "custom",
       "healthinsurance",
       "protection"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "state-bank-of-india",
@@ -2759,7 +2890,8 @@
       "mumbai",
       "publicsector",
       "sovereign"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "sun-pharma",
@@ -2779,7 +2911,8 @@
       "healthcare",
       "mumbai",
       "pharma"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "sundaram-finance",
@@ -2800,7 +2933,8 @@
       "mutualfunds",
       "nbfc",
       "vehiclefinance"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "tata-capital",
@@ -2822,7 +2956,8 @@
       "nbfc",
       "tata",
       "wealthmanagement"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "tata-communications",
@@ -2844,7 +2979,8 @@
       "networking",
       "tata",
       "telecom"
-    ]
+    ],
+    "canonical_industry": "Cybersecurity"
   },
   {
     "id": "tata-consumer-products",
@@ -2866,7 +3002,8 @@
       "food",
       "mumbai",
       "tata"
-    ]
+    ],
+    "canonical_industry": "FoodTech & AgriTech"
   },
   {
     "id": "tata-motors",
@@ -2889,7 +3026,8 @@
       "mumbai",
       "pune",
       "tata"
-    ]
+    ],
+    "canonical_industry": "Mobility & EV"
   },
   {
     "id": "tata-power",
@@ -2911,7 +3049,8 @@
       "renewables",
       "tata",
       "utilities"
-    ]
+    ],
+    "canonical_industry": "CleanTech & Energy"
   },
   {
     "id": "tata-steel",
@@ -2933,7 +3072,8 @@
       "mumbai",
       "steel",
       "tata"
-    ]
+    ],
+    "canonical_industry": "Manufacturing & Industrial"
   },
   {
     "id": "indian-hotels-company",
@@ -2954,7 +3094,8 @@
       "luxury",
       "mumbai",
       "tata"
-    ]
+    ],
+    "canonical_industry": "Travel & Hospitality"
   },
   {
     "id": "new-india-assurance",
@@ -2975,7 +3116,8 @@
       "generalinsurance",
       "mumbai",
       "publicsector"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "titan-company",
@@ -2997,7 +3139,8 @@
       "luxury",
       "retail",
       "tata"
-    ]
+    ],
+    "canonical_industry": "Consumer & Social"
   },
   {
     "id": "trent-limited",
@@ -3018,7 +3161,8 @@
       "mumbai",
       "retail",
       "tata"
-    ]
+    ],
+    "canonical_industry": "E-Commerce & Retail"
   },
   {
     "id": "tvs-motor-company",
@@ -3039,7 +3183,8 @@
       "ev",
       "mobility",
       "twowheeler"
-    ]
+    ],
+    "canonical_industry": "Mobility & EV"
   },
   {
     "id": "ultratech-cement",
@@ -3060,7 +3205,8 @@
       "custom",
       "manufacturing",
       "mumbai"
-    ]
+    ],
+    "canonical_industry": "Manufacturing & Industrial"
   },
   {
     "id": "union-bank-of-india",
@@ -3080,7 +3226,8 @@
       "custom",
       "mumbai",
       "publicsector"
-    ]
+    ],
+    "canonical_industry": "LegalTech & GovTech"
   },
   {
     "id": "uti-amc",
@@ -3101,7 +3248,8 @@
       "mumbai",
       "mutualfunds",
       "wealth"
-    ]
+    ],
+    "canonical_industry": "Consulting & IT Services"
   },
   {
     "id": "vedanta-limited",
@@ -3124,7 +3272,8 @@
       "ncr",
       "oilandgas",
       "vedanta"
-    ]
+    ],
+    "canonical_industry": "CleanTech & Energy"
   },
   {
     "id": "vivriti-capital",
@@ -3145,7 +3294,8 @@
       "enterprisecredit",
       "fintech",
       "nbfc"
-    ]
+    ],
+    "canonical_industry": "FinTech"
   },
   {
     "id": "yes-bank",
@@ -3166,7 +3316,8 @@
       "custom",
       "mumbai",
       "upi"
-    ]
+    ],
+    "canonical_industry": "FinTech"
   },
   {
     "id": "zee-entertainment",
@@ -3187,7 +3338,8 @@
       "media",
       "mumbai",
       "ott"
-    ]
+    ],
+    "canonical_industry": "Gaming & Media"
   },
   {
     "id": "anand-rathi",
@@ -3208,7 +3360,8 @@
       "equities",
       "mumbai",
       "wealthmanagement"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "astral-limited",
@@ -3228,7 +3381,8 @@
       "custom",
       "pipes",
       "plumbing"
-    ]
+    ],
+    "canonical_industry": "PropTech & Real Estate"
   },
   {
     "id": "aye-finance",
@@ -3249,7 +3403,8 @@
       "msmelending",
       "nbfc",
       "ncr"
-    ]
+    ],
+    "canonical_industry": "FinTech"
   },
   {
     "id": "bank-of-india",
@@ -3269,7 +3424,8 @@
       "custom",
       "mumbai",
       "publicsector"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "berger-paints",
@@ -3289,7 +3445,8 @@
       "kolkata",
       "paints",
       "waterproofing"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "brigade-group",
@@ -3308,7 +3465,8 @@
       "commercial",
       "custom",
       "realestate"
-    ]
+    ],
+    "canonical_industry": "Travel & Hospitality"
   },
   {
     "id": "can-fin-homes",
@@ -3328,7 +3486,8 @@
       "custom",
       "homeloans",
       "housingfinance"
-    ]
+    ],
+    "canonical_industry": "PropTech & Real Estate"
   },
   {
     "id": "centrum-capital",
@@ -3348,7 +3507,8 @@
       "investmentbanking",
       "mumbai",
       "wealth"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "crompton-greaves",
@@ -3368,7 +3528,8 @@
       "electricals",
       "fans",
       "mumbai"
-    ]
+    ],
+    "canonical_industry": "Consumer & Social"
   },
   {
     "id": "equitas-small-finance-bank",
@@ -3388,7 +3549,8 @@
       "chennai",
       "custom",
       "smallfinancebank"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "fedbank-financial-services",
@@ -3409,7 +3571,8 @@
       "lap",
       "mumbai",
       "nbfc"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "force-motors",
@@ -3429,7 +3592,8 @@
       "manufacturing",
       "powertrain",
       "pune"
-    ]
+    ],
+    "canonical_industry": "Manufacturing & Industrial"
   },
   {
     "id": "fusion-microfinance",
@@ -3450,7 +3614,8 @@
       "microfinance",
       "nbfc",
       "ncr"
-    ]
+    ],
+    "canonical_industry": "FinTech"
   },
   {
     "id": "geojit-financial-services",
@@ -3471,7 +3636,8 @@
       "financialplanning",
       "kerala",
       "mutualfunds"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "godrej-capital",
@@ -3493,7 +3659,8 @@
       "lending",
       "mumbai",
       "nbfc"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "hero-fincorp",
@@ -3514,7 +3681,8 @@
       "ncr",
       "retailfinance",
       "sme"
-    ]
+    ],
+    "canonical_industry": "FinTech"
   },
   {
     "id": "hinduja-leyland-finance",
@@ -3535,7 +3703,8 @@
       "lending",
       "nbfc",
       "vehicleloans"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "iifl-securities",
@@ -3556,7 +3725,8 @@
       "custom",
       "mumbai",
       "research"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "indian-bank",
@@ -3576,7 +3746,8 @@
       "chennai",
       "custom",
       "publicsector"
-    ]
+    ],
+    "canonical_industry": "E-Commerce & Retail"
   },
   {
     "id": "jana-small-finance-bank",
@@ -3596,7 +3767,8 @@
       "bfsi",
       "custom",
       "smallfinancebank"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "kinara-capital",
@@ -3617,7 +3789,8 @@
       "fintech",
       "msme",
       "nbfc"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "kotak-general-insurance",
@@ -3638,7 +3811,8 @@
       "healthinsurance",
       "kotak",
       "mumbai"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "mahindra-lifespaces",
@@ -3658,7 +3832,8 @@
       "mahindra",
       "mumbai",
       "realestate"
-    ]
+    ],
+    "canonical_industry": "SaaS & Cloud"
   },
   {
     "id": "mahindra-logistics",
@@ -3679,7 +3854,8 @@
       "mahindra",
       "mumbai",
       "supplychain"
-    ]
+    ],
+    "canonical_industry": "Logistics & Supply Chain"
   },
   {
     "id": "neogrowth-credit",
@@ -3700,7 +3876,8 @@
       "nbfc",
       "poslending",
       "retailcredit"
-    ]
+    ],
+    "canonical_industry": "FinTech"
   },
   {
     "id": "rbl-bank",
@@ -3720,7 +3897,8 @@
       "creditcards",
       "custom",
       "mumbai"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "shoppers-stop",
@@ -3740,7 +3918,8 @@
       "fashion",
       "mumbai",
       "retail"
-    ]
+    ],
+    "canonical_industry": "Other"
   },
   {
     "id": "spandana-sphoorty",
@@ -3761,7 +3940,8 @@
       "microfinance",
       "nbfc",
       "rurallending"
-    ]
+    ],
+    "canonical_industry": "FinTech"
   },
   {
     "id": "thermax-limited",
@@ -3781,7 +3961,8 @@
       "custom",
       "pune",
       "utilities"
-    ]
+    ],
+    "canonical_industry": "CleanTech & Energy"
   },
   {
     "id": "tvs-credit",
@@ -3802,7 +3983,8 @@
       "custom",
       "nbfc",
       "twowheeler"
-    ]
+    ],
+    "canonical_industry": "Consumer & Social"
   },
   {
     "id": "ujjivan-small-finance-bank",
@@ -3822,7 +4004,8 @@
       "bfsi",
       "custom",
       "smallfinancebank"
-    ]
+    ],
+    "canonical_industry": "Banking & Financial Services"
   },
   {
     "id": "voltas",
@@ -3843,6 +4026,7 @@
       "mep",
       "mumbai",
       "tata"
-    ]
+    ],
+    "canonical_industry": "Other"
   }
 ]
