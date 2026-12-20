@@ -27,20 +27,42 @@ Instead of scraping third-party job boards that introduce multi-day delays, expi
 |  Board JSON   |           |    GraphQL    |           |  Postings v0  |
 +---------------+           +---------------+           +---------------+
         |                           |                           |
+        v                           v                           v
++---------------+           +---------------+           +---------------+
+|SmartRecruiters|           |  Workday CX   |           |   Workable    |
+| Paginated v1  |           |  wd1 - wd12   |           |  Cursor v3    |
++---------------+           +---------------+           +---------------+
+        |                           |                           |
+        v                           v                           v
++---------------+           +---------------+           +---------------+
+| BambooHR /    |           |  Darwinbox /  |           | Custom /      |
+| Rippling/Dover|           | Zoho Recruit  |           | JSON-LD Auto  |
++---------------+           +---------------+           +---------------+
+        |                           |                           |
         +---------------------------+---------------------------+
+                                    |
+                                    v
++------------------------------------------------------------------------+
+|  HttpSession (TLS Impersonation, Rate Limit, 304/ETag, SSRF Defense)   |
+|  + Streaming Async Sync (asyncio.as_completed) & Payload-Hash Dedup    |
++------------------------------------------------------------------------+
+                                    |
+                                    v
++------------------------------------------------------------------------+
+|  3,817+ Split & Tiered Employers (`ats_companies.json` + `custom_      |
+|  portals.json` + `companies.db` FTS5)  -->  `jobs.db` (SQLite FTS5)    |
++------------------------------------------------------------------------+
                                     |
         +---------------------------+---------------------------+
         v                           v                           v
 +---------------+           +---------------+           +---------------+
-|SmartRecruiters|           |  Workday CX   |           | Auto-Resolver |
-| Paginated v1  |           | Paginated CX  |           | Domain Probe  |
+| Filter Engine |           | Enrichment &  |           | Delivery & AI |
+| 11 Categories |           | Intelligence  |           | Integration   |
+| 39 Sub-Roles  |           | Skills / YoE  |           | FastAPI REST  |
+| title_only    |           | Salary / Visa |           | RSS & /watches|
+| Boolean + NL  |           | Ghost-Risk    |           | MCP Server &  |
+| Location/Tier |           | /match Resume |           | SKILL.md      |
 +---------------+           +---------------+           +---------------+
-                                    |
-                                    v
-+------------------------------------------------------------------------+
-|   **3,817+ Pre-Indexed Employers (SQLite FTS5, 3 Tiers)** --> `jobs.db`  |
-|   `ats_companies.json` + `custom_portals.json` | Boolean/NL Search | SWR + 304  |
-+------------------------------------------------------------------------+
 ```
 
 ---
@@ -61,7 +83,7 @@ Instead of scraping third-party job boards that introduce multi-day delays, expi
 Point any AI coding agent (Antigravity, Claude Code, Cursor, Codex, Copilot) at this repository and ask it to wire JobScrap into your app. Agents should read:
 
 - [`AGENTS.md`](AGENTS.md) — quick repo map and entrypoint.
-- [`skills/jobscrap/SKILL.md`](skills/jobscrap/SKILL.md) — complete integration guide covering drop-in installation, every REST endpoint, all `JobFilter` options, built-in `role_presets` (`tech_support`, `it_support`, `backend`, `frontend`, `fullstack`, `devops`, `data`, `ai_ml`, `qa`, `security`, `mobile`, `product`, `design`, `sales`), `title_only` matching, resume matching, RSS feeds, and webhook alerts.
+- [`skills/jobscrap/SKILL.md`](skills/jobscrap/SKILL.md) — complete integration guide covering drop-in installation, every REST endpoint, all `JobFilter` options, **11 hierarchical role categories / 39 sub-role presets**, `title_only` matching, resume matching, RSS feeds, and webhook alerts.
 
 ---
 
@@ -233,6 +255,9 @@ for comp in catalog.search_fts("payments", limit=10):
 | `portal_type` | `str` | Company | `'ats'` or `'custom'` career portals |
 | `company_tags` | `List[str]` | Company | Match any tag in company profile |
 | `raw_query` | `str` | Job | Boolean query e.g. `'backend (python OR go) -intern'` |
+| `role_category` | `str` | Job | Comma-separated parent category slug(s) (e.g. `'technical_support_it_ops'`) |
+| `role_preset` | `str` | Job | Comma-separated sub-role slug(s), shorthand aliases, or display labels |
+| `title_only` | `bool` | Job | Match query/keywords strictly against job `title` (avoids description noise; defaults `true` for `role_category`/`role_preset` in REST API) |
 | `keywords` | `List[str]` | Job | Match any keyword/synonym in title, department, skills, or description |
 | `exclude_keywords` | `List[str]` | Job | Exclude jobs whose title contains any of these terms |
 | `skills` | `List[str]` | Job | Required skills (`['Python', 'FastAPI']`) |
@@ -246,6 +271,26 @@ for comp in catalog.search_fts("payments", limit=10):
 | `min_salary_inr` | `int` | Job | Minimum parsed annual salary in INR |
 | `posted_after` / `posted_within_hours` / `max_age_days` | `str` / `int` | Job | Freshness & ghost-job age filter (`'24h'`, `24`, `30`) |
 | `only_new` | `bool` | Sync | Return only jobs unseen in previous syncs |
+
+### Built-In Role Categories (11 Categories, 39 Sub-Roles)
+
+Defined in [`jobscrap/core/roles.py`](jobscrap/core/roles.py) and served dynamically by `GET /filters` (`role_categories`, `role_presets`, and `filter_options`):
+
+| Category Slug | Label | Sub-Roles |
+|---|---|---|
+| `technical_support_it_ops` | Technical Support & IT Operations | 4 (`tech_support_specialist`, `application_support_l1_l2_l3`, `desktop_network_support`, `cloud_support_it_ops`) |
+| `software_engineering_web` | Software Engineering & Web Development | 4 (`software_fullstack`, `frontend_react_angular`, `backend_node_java_python`, `cpp_csharp_golang_php`) |
+| `cloud_devops_infra` | Cloud, DevOps & Systems Infrastructure | 4 (`devops_sre_cloud`, `system_network_admin`, `database_admin_dba`, `embedded_firmware`) |
+| `mobile_engineering` | Mobile App Engineering | 2 (`android_ios`, `flutter_react_native`) |
+| `ai_data_analytics` | AI, Data & Analytics | 3 (`data_science_ml_ai`, `data_engineer_big_data`, `data_analyst_bi`) |
+| `cybersecurity_qa` | Cybersecurity & Software QA Testing | 3 (`cybersecurity_soc`, `qa_automation_sdet`, `manual_tester_pentester`) |
+| `customer_support_bpo` | Customer Support, BPO & Telecalling | 4 (`customer_support_exec`, `international_bpo`, `call_center_telecalling`, `escalation_client_support`) |
+| `sales_business_dev` | Sales, Business Development & Commercial | 3 (`bde_bdm`, `inside_sales_ae`, `sales_ops_field`) |
+| `marketing_seo_content` | Marketing, Digital Ads, SEO & Content | 4 (`digital_performance_marketing`, `seo_content_strategist`, `social_media_brand`, `technical_writer_copywriter`) |
+| `product_design_pm` | Product Management, UI/UX & Design | 4 (`product_manager_ba`, `project_manager_scrum`, `ui_ux_product_designer`, `graphic_visual_ux_research`) |
+| `hr_operations_finance` | HR, Operations & Finance | 4 (`hr_generalist_recruiter`, `talent_acquisition_hrbp`, `operations_csm`, `finance_accounts_analyst`) |
+
+`GET /filters` also exposes standard `filter_options` for UI dropdowns: `date_ranges` (`24h`, `3d`, `7d`, `14d`, `30d`), `experience_levels` (`fresher` 0–1 yrs, `mid`, `senior`, `lead`), `work_modes` (`remote`, `hybrid`, `onsite`), `job_types` (`fulltime`, `contract`, `internship`), and `company_tiers` (`1`, `2`, `3`).
 
 ---
 
@@ -287,11 +332,11 @@ uvicorn api:app --host 0.0.0.0 --port 8000
 |---|---|---|
 | `GET` | `/health` | Service status, catalog size, and synced job counts |
 | `GET` | `/stats` | Employer breakdown by tier, portal type (`ats` vs `custom`), ATS engine, and industry |
-| `GET` | `/filters` | Live filter facets (`canonical_industries`, `tiers`, `portal_types`, `top_skills`, `top_locations`) |
+| `GET` | `/filters` | Live filter facets + `role_categories` (11 categories / 39 sub-roles), `role_presets`, and `filter_options` (`date_ranges`, `experience_levels`, `work_modes`, `job_types`, `company_tiers`) |
 | `GET` | `/geo` | Header + cached IP geolocation helper for auto-location defaults |
 | `GET` | `/companies` | FTS5 BM25 search across cataloged employers |
 | `GET` | `/companies/{target}/jobs` | Live job extraction for a specific company (persisted to `jobs.db`) |
-| `GET` | `/search` | Instant FTS5/smart/Boolean search (`q`, `format=rss`, `include_snippets`, `enrich`, `include_remote`, `max_age_days`, `offset`) or `live=true` |
+| `GET` | `/search` | Instant FTS5/smart/Boolean search (`role_category`, `role_preset`, `title_only`, `q`, `format=rss`, `include_snippets`, `enrich`, `include_remote`, `max_age_days`, `offset`) or `live=true` |
 | `POST` | `/search/nl` | Natural-language prompt to structured `JobFilter` search |
 | `GET` | `/jobs/{job_id}/details` | Lazily fetch & cache full description + enriched fields on demand |
 | `POST` | `/match` | Score and rank live jobs against `resume_text` / `skills` / `yoe` |
@@ -303,6 +348,9 @@ uvicorn api:app --host 0.0.0.0 --port 8000
 Example requests:
 
 ```bash
+# Filter by role category / sub-role (title-only by default, returns 400 on unknown slugs)
+curl "http://localhost:8000/search?role_category=technical_support_it_ops&location=banglore&include_remote=true&work_mode=remote,hybrid&job_type=fulltime,contract&experience_level=0-1&tier=1,2&posted_within_days=30&limit=10"
+
 # Queue an incremental sync for FinTech companies
 curl -X POST "http://localhost:8000/sync?industry=FinTech&query=Backend"
 
@@ -320,7 +368,7 @@ curl "http://localhost:8000/companies/razorpay/jobs"
 | Variable / Option | Default | Description |
 |---|---|---|
 | `JOBSCRAP_DB_PATH` | `./jobs.db` | SQLite path used by `JobStore` for incremental sync state |
-| `JOBSCRAP_API_KEY` | `None` | Optional `X-API-Key` protection for `POST /sync` and `live=true` |
+| `JOBSCRAP_API_KEY` | `None` | Optional `X-API-Key` protection for `POST /sync`, `/watches` writes, and `live=true` (`/search`, `/search/nl`) |
 | `JOBSCRAP_CORS_ORIGINS` | `*` | Comma-separated CORS allowed origins |
 | `JOBSCRAP_PROXY` / `JOBSCRAP_PROXY_POOL` | `None` | Single proxy or comma-separated proxy pool for `HttpSession` |
 | `GEMINI_API_KEY` | `None` | Optional Gemini fallback for `enrichment.py` and `nl_search.py` |
