@@ -26,10 +26,19 @@ api = [
 [project.scripts]
 jobscrap = "jobscrap.cli.main:main"
 
+[tool.setuptools]
+py-modules = ["api", "utils"]
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["jobscrap*"]
 
 [tool.setuptools.package-data]
 "jobscrap" = ["py.typed"]
-"jobscrap.catalog" = ["companies.json", "companies.db", "data/*.json"]
+"jobscrap.catalog" = [
+    "companies.json",
+    "ats_companies.json",
+    "custom_portals.json",
+    "companies.db",
+    "data/*.json",
+]

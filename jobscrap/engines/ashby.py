@@ -35,8 +35,8 @@ class AshbyEngine(BaseCareerEngine):
         team_map: Dict[str, str],
     ) -> JobListing:
         job_id = str(item.get("id"))
-        title = item.get("title", "Untitled Opening").strip()
-        location = item.get("locationName") or "India"
+        title = str(item.get("title") or "Untitled Opening").strip()
+        location = str(item.get("locationName") or "India").strip() or "India"
         is_remote = "remote" in location.lower() or "remote" in title.lower()
 
         team_id = item.get("teamId")

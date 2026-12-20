@@ -12,12 +12,12 @@ class GreenhouseEngine(BaseCareerEngine):
 
     def _parse_job(self, item: Dict[str, Any], company: CompanyProfile) -> JobListing:
         job_id = str(item.get("id"))
-        title = item.get("title", "Untitled Opening").strip()
+        title = str(item.get("title") or "Untitled Opening").strip()
         url = item.get("absolute_url") or f"https://boards.greenhouse.io/{company.ats_identifier}/jobs/{job_id}"
         
         loc_data = item.get("location") or {}
         location = loc_data.get("name") if isinstance(loc_data, dict) else str(loc_data)
-        location = location.strip() if location else "India"
+        location = str(location or "").strip() or "India"
         is_remote = "remote" in location.lower() or "remote" in title.lower()
 
         # Clean description HTML
@@ -26,7 +26,9 @@ class GreenhouseEngine(BaseCareerEngine):
         clean_desc = re.sub(r"\s+", " ", clean_desc).strip()
 
         departments = item.get("departments") or []
-        dept_name = departments[0].get("name") if departments and isinstance(departments[0], dict) else None
+        dept_name = None
+        if isinstance(departments, list) and departments and isinstance(departments[0], dict):
+            dept_name = departments[0].get("name")
         salary = parse_salary(clean_desc) if clean_desc else None
         if salary and not salary.min_inr and not salary.max_inr:
             salary = None

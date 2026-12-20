@@ -280,7 +280,12 @@ class JobStore:
             ).fetchall()
             existing_map = {r["id"]: r["status"] for r in existing_rows}
 
-            if state_row and state_row["payload_hash"] == payload_hash and set(existing_map.keys()) == current_ids:
+            if (
+                state_row
+                and state_row["payload_hash"] == payload_hash
+                and set(existing_map.keys()) == current_ids
+                and all(st == "live" for st in existing_map.values())
+            ):
                 conn.execute(
                     "UPDATE jobs SET last_seen_at = ? WHERE company_id = ? AND status = 'live'",
                     (now, company_id),
@@ -292,7 +297,7 @@ class JobStore:
                 return [], 0
 
             for job in jobs:
-                is_new = job.id not in existing_map
+                is_new = job.id not in existing_map or existing_map.get(job.id) == "closed"
                 if is_new:
                     new_jobs.append(job)
 
@@ -321,6 +326,7 @@ class JobStore:
                         experience_level=excluded.experience_level,
                         department=excluded.department,
                         posted_date=COALESCE(excluded.posted_date, jobs.posted_date),
+                        first_seen_at=CASE WHEN jobs.status = 'closed' THEN excluded.first_seen_at ELSE jobs.first_seen_at END,
                         last_seen_at=excluded.last_seen_at,
                         scraped_at=excluded.scraped_at,
                         status='live',
@@ -409,6 +415,7 @@ class JobStore:
         params: List[Any] = [status, *VALID_ATS_SOURCES]
         fts_expr: Optional[str] = None
         join_fts = ""
+        fts_param_idx: Optional[int] = None
 
         if job_filter:
             pq = job_filter.parsed_query()
@@ -429,8 +436,11 @@ class JobStore:
                     fts_expr = " OR ".join(f"({p})" for p in kw_expr_parts)
 
             if fts_expr:
+                if job_filter.title_only:
+                    fts_expr = f"title : ({fts_expr})"
                 join_fts = "JOIN jobs_fts f ON j.rowid = f.rowid"
                 clauses.append("jobs_fts MATCH ?")
+                fts_param_idx = len(params)
                 params.append(fts_expr)
 
             if job_filter.exclude_keywords:
@@ -560,15 +570,20 @@ class JobStore:
 
         where_sql = " AND ".join(clauses)
         sort_l = (sort_by or "").lower()
+        use_fts_rank = bool(join_fts and not collapse_duplicates)
         if sort_l == "salary_desc":
             order_sql = "COALESCE(j.max_salary_inr, j.min_salary_inr, 0) DESC, COALESCE(j.posted_date, j.first_seen_at, j.scraped_at) DESC"
-        elif (sort_l == "relevance" or (fts_expr and not sort_l)) and join_fts:
+        elif (sort_l == "relevance" or (use_fts_rank and not sort_l)) and use_fts_rank:
             order_sql = "bm25(jobs_fts) ASC, COALESCE(j.posted_date, j.first_seen_at, j.scraped_at) DESC"
         else:
             order_sql = "COALESCE(j.posted_date, j.first_seen_at, j.scraped_at) DESC"
 
         group_sql = "GROUP BY COALESCE(j.dedup_group_id, j.id)" if collapse_duplicates else ""
-        snippet_col = ", snippet(jobs_fts, 4, '<b>', '</b>', '...', 24) AS snippet" if (include_snippets and join_fts) else ""
+        snippet_col = (
+            ", snippet(jobs_fts, 4, '<b>', '</b>', '...', 24) AS snippet"
+            if (include_snippets and join_fts and not collapse_duplicates)
+            else ""
+        )
         sql_query = f"""
             SELECT j.*{snippet_col} FROM jobs j
             {join_fts}
@@ -586,7 +601,9 @@ class JobStore:
                 # Safe fallback if FTS5 query contains unsupported syntax
                 if join_fts:
                     clean_clauses = [c for c in clauses if "jobs_fts MATCH" not in c]
-                    clean_params = [p for p in params[:-2] if p != fts_expr] + [limit, offset]
+                    clean_params = [
+                        p for i, p in enumerate(params[:-2]) if i != fts_param_idx
+                    ] + params[-2:]
                     rows = conn.execute(
                         f"SELECT j.* FROM jobs j WHERE {' AND '.join(clean_clauses)} {group_sql} ORDER BY COALESCE(j.posted_date, j.first_seen_at, j.scraped_at) DESC LIMIT ? OFFSET ?",
                         clean_params,

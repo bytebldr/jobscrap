@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Union
 import uuid
 
 from jobscrap.core.query import ParsedQuery, keyword_stems, parse_query, term_matches_text
+from jobscrap.core.roles import FILTER_OPTIONS, ROLE_CATEGORIES, ROLE_PRESETS, resolve_role_preset
 from jobscrap.core.taxonomy import industry_matches, normalize_industry
 
 _LOCATION_ALIAS_GROUPS = (
@@ -308,6 +309,9 @@ class JobFilter:
 
     # Job-level post-filters
     raw_query: Optional[str] = None          # Boolean query string e.g. 'backend (python OR go) -intern'
+    role_category: Optional[str] = None      # Category slug(s) e.g. 'technical_support_it_ops' (comma-separated)
+    role_preset: Optional[str] = None        # Sub-role/preset slug(s) or labels (comma-separated)
+    title_only: bool = False                 # Match query/keywords against title only (avoids description noise)
     keywords: Optional[List[str]] = None
     exclude_keywords: Optional[List[str]] = None
     skills: Optional[List[str]] = None
@@ -333,6 +337,9 @@ class JobFilter:
     def parsed_query(self) -> Optional[ParsedQuery]:
         if self.raw_query and self.raw_query.strip():
             return parse_query(self.raw_query)
+        parts = [p for p in (resolve_role_preset(self.role_preset), resolve_role_preset(self.role_category)) if p]
+        if parts:
+            return parse_query(parts[0] if len(parts) == 1 else "(" + " OR ".join(parts) + ")")
         return None
 
     def parsed_tiers(self) -> List[int]:
@@ -396,12 +403,13 @@ class JobFilter:
             if any(ex.strip().lower() in comp_l for ex in self.exclude_companies if ex.strip()):
                 return False
 
+        match_target = title_l if self.title_only else combined
         pq = self.parsed_query()
         if pq and not pq.is_empty():
-            if not pq.matches(combined, title_l=title_l):
+            if not pq.matches(match_target, title_l=title_l):
                 return False
         elif self.keywords:
-            if not any(term_matches_text(kw, combined) for kw in self.keywords if kw.strip()):
+            if not any(term_matches_text(kw, match_target) for kw in self.keywords if kw.strip()):
                 return False
 
         if self.exclude_keywords:
@@ -445,10 +453,12 @@ class JobFilter:
 
         wms = split_multi_values(self.work_mode)
         if wms:
-            combined_wm = f"{title_l} {job.location.lower()}"
-            is_rem = job.is_remote or "remote" in combined_wm or "wfh" in combined_wm or "work from home" in combined_wm
-            is_hyb = "hybrid" in combined_wm or bool(re.search(r"\bhybrid\b", desc_l))
-            job_wm = "remote" if is_rem else ("hybrid" if is_hyb else "onsite")
+            job_wm = normalize_filter_value(getattr(job, "work_mode", None))
+            if job_wm not in ("remote", "hybrid", "onsite"):
+                combined_wm = f"{title_l} {job.location.lower()}"
+                is_rem = job.is_remote or "remote" in combined_wm or "wfh" in combined_wm or "work from home" in combined_wm
+                is_hyb = "hybrid" in combined_wm or bool(re.search(r"\bhybrid\b", desc_l))
+                job_wm = "remote" if is_rem else ("hybrid" if is_hyb else "onsite")
             if job_wm not in wms:
                 return False
 

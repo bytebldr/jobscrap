@@ -139,7 +139,7 @@ class HttpSession:
             self._async_session = AsyncSession(
                 headers=self.headers,
                 proxies=self._pick_proxies(),
-                impersonate=self.config.impersonate_browser,
+                impersonate=self._pick_browser(),
             )
         return self
 
@@ -204,6 +204,9 @@ class HttpSession:
                     if 400 <= resp.status_code < 500 and resp.status_code != 408:
                         raise NetworkError(f"HTTP {resp.status_code} at {curr_url}")
                     resp.raise_for_status()
+                    if ctx is not None and hasattr(resp, "headers"):
+                        ctx["resp_etag"] = resp.headers.get("ETag") or resp.headers.get("etag")
+                        ctx["resp_last_modified"] = resp.headers.get("Last-Modified") or resp.headers.get("last-modified")
                     return resp
             except NotModifiedError:
                 raise

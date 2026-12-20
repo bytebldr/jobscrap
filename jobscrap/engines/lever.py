@@ -11,7 +11,7 @@ class LeverEngine(BaseCareerEngine):
 
     def _parse_job(self, item: Dict[str, Any], company: CompanyProfile) -> JobListing:
         job_id = str(item.get("id"))
-        title = item.get("text", "Untitled Opening").strip()
+        title = str(item.get("text") or "Untitled Opening").strip()
         url = item.get("applyUrl") or item.get("hostedUrl") or f"https://jobs.lever.co/{company.ats_identifier}/{job_id}"
         
         cats = item.get("categories") or {}

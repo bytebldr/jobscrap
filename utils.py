@@ -76,16 +76,6 @@ def parse_salary(text: str) -> Tuple[Optional[int], Optional[int]]:
         return v1, v2
     return None, None
 
-# Webhook Alerting (Discord / Slack)
-def send_webhook_alert(job: Dict[str, Any], webhook_url: Optional[str] = None):
-    url = webhook_url or os.getenv("WEBHOOK_URL")
-    if not url:
-        return
-    try:
-        from curl_cffi import requests
-        payload = {
-            "content": f"🎯 **New High-Match Job Found!**\n**{job['title']}** at **{job['company']}**\n📍 {job['location']} | 💼 {job['source'].upper()}\n🔗 {job['url']}"
-        }
-        requests.post(url, json=payload, timeout=5)
-    except Exception as e:
-        logger.warning(f"Webhook delivery failed: {e}")
+# Backwards-compatible re-export: the canonical implementation lives inside the package
+# so `pip install jobscrap` works without the repository-root utils.py.
+from jobscrap.pipeline.webhook import send_webhook_alert  # noqa: E402,F401

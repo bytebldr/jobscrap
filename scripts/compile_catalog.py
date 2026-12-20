@@ -30,6 +30,12 @@ VALID_ATS_TYPES = {
     "ashby",
     "smartrecruiters",
     "workday",
+    "workable",
+    "bamboohr",
+    "rippling",
+    "dover",
+    "darwinbox",
+    "zohorecruit",
     "custom",
 }
 
@@ -112,7 +118,10 @@ def validate_and_normalize_profile(raw: Dict[str, Any]) -> Optional[Dict[str, An
         ats_identifier = None
 
     # Strict invariant: primary ATS MUST have non-empty ats_identifier
-    if ats_type in {"greenhouse", "lever", "ashby", "smartrecruiters"}:
+    if ats_type in {
+        "greenhouse", "lever", "ashby", "smartrecruiters",
+        "workable", "bamboohr", "rippling", "dover", "darwinbox", "zohorecruit",
+    }:
         if not ats_identifier:
             # Downgrade to custom if identifier is missing so schema validation passes
             ats_type = "custom"
@@ -330,11 +339,21 @@ def compile_catalog(
     compiled.sort(key=lambda x: (x.get("tier", 3), x.get("name", "").lower()))
     logger.info(f"Total unique verified company profiles after dedup: {len(compiled)}")
 
-    # 4. Save to JSON
+    # 4. Save combined and split JSON catalogs
     output_json.parent.mkdir(parents=True, exist_ok=True)
     with open(output_json, "w", encoding="utf-8") as f:
         json.dump(compiled, f, indent=2, ensure_ascii=False)
     logger.info(f"Successfully wrote {len(compiled)} companies to {output_json}")
+
+    custom_portals = [c for c in compiled if c.get("ats_type") == "custom"]
+    ats_companies = [c for c in compiled if c.get("ats_type") != "custom"]
+    for split_path, subset in (
+        (output_json.parent / "ats_companies.json", ats_companies),
+        (output_json.parent / "custom_portals.json", custom_portals),
+    ):
+        with open(split_path, "w", encoding="utf-8") as f:
+            json.dump(subset, f, indent=2, ensure_ascii=False)
+        logger.info(f"Successfully wrote {len(subset)} companies to {split_path}")
 
     # 5. Build SQLite FTS5 Search Index
     output_db.parent.mkdir(parents=True, exist_ok=True)

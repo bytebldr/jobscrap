@@ -70,6 +70,9 @@ class TestRoadmapPhases(unittest.TestCase):
         self.assertEqual(jobs[0].max_yoe, 3)
 
     def test_phase1_and_3_fts5_enrichment_and_expanded_filters(self):
+        from datetime import datetime, timedelta, timezone
+
+        recent_ts = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
         j1 = JobListing(
             id="gh_e1",
             source="greenhouse",
@@ -82,7 +85,7 @@ class TestRoadmapPhases(unittest.TestCase):
             department="Engineering",
             min_salary_inr=2000000,
             max_salary_inr=2000000,
-            posted_date="2026-12-06T08:00:00Z",
+            posted_date=recent_ts,
         )
         j2 = JobListing(
             id="lv_e2",
@@ -95,7 +98,7 @@ class TestRoadmapPhases(unittest.TestCase):
             description="No visa sponsorship. Python.",
             is_remote=True,
             job_type="internship",
-            posted_date="2026-12-06T09:00:00Z",
+            posted_date=recent_ts,
         )
         self.assertTrue(j1.visa_sponsored)
         self.assertFalse(j2.visa_sponsored)

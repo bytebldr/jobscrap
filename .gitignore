@@ -2,8 +2,12 @@ __pycache__/
 *.py[cod]
 *$py.class
 *.db
+!jobscrap/catalog/companies.db
 *.db-journal
 *.db-wal
 *.db-shm
 .env
 .venv
+build/
+dist/
+*.egg-info/

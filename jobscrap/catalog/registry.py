@@ -53,6 +53,7 @@ class CompanyCatalog:
                 ats_type=item.get("ats_type", "custom"),
                 ats_identifier=item.get("ats_identifier"),
                 api_endpoint=item.get("api_endpoint"),
+                is_verified=item.get("is_verified", True),
                 tags=item.get("tags", []),
             )
             self._index_profile(profile)
@@ -137,37 +138,37 @@ class CompanyCatalog:
         fts_query = " ".join(terms)
 
         try:
+            sql = (
+                "SELECT c.id FROM companies c "
+                "JOIN companies_fts f ON c.id = f.id "
+                "WHERE companies_fts MATCH ?"
+            )
+            sql_params: List[object] = [fts_query]
+            if industry and industry.strip():
+                sql += " AND LOWER(COALESCE(c.industry, '')) LIKE ?"
+                sql_params.append(f"%{industry.strip().lower()}%")
+            if ats_type and ats_type.strip():
+                sql += " AND LOWER(c.ats_type) = ?"
+                sql_params.append(ats_type.strip().lower())
+            if tier is not None:
+                sql += " AND c.tier = ?"
+                sql_params.append(tier)
+            sql += " ORDER BY rank LIMIT ?"
+            sql_params.append(limit)
+
             conn = sqlite3.connect(self.db_path)
             conn.row_factory = sqlite3.Row
-            cursor = conn.cursor()
-            cursor.execute(
-                """
-                SELECT c.id FROM companies c
-                JOIN companies_fts f ON c.id = f.id
-                WHERE companies_fts MATCH ?
-                ORDER BY rank
-                LIMIT ?
-                """,
-                (fts_query, limit * 2),
-            )
-            rows = cursor.fetchall()
-            conn.close()
+            try:
+                rows = conn.execute(sql, sql_params).fetchall()
+            finally:
+                conn.close()
 
             results: List[CompanyProfile] = []
             for r in rows:
                 cid = str(r["id"]).lower()
                 profile = self._companies_by_id.get(cid)
                 if profile:
-                    # Apply secondary filters if requested
-                    if industry and industry.lower() not in profile.industry.lower():
-                        continue
-                    if ats_type and profile.ats_type.lower() != ats_type.lower():
-                        continue
-                    if tier is not None and profile.tier != tier:
-                        continue
                     results.append(profile)
-                    if len(results) >= limit:
-                        break
             return results
         except Exception as e:
             logger.debug(f"FTS5 query failed, falling back to in-memory search: {e}")

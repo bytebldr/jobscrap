@@ -12,20 +12,24 @@ class SmartRecruitersEngine(BaseCareerEngine):
     name = "smartrecruiters"
 
     def _parse_job(self, item: Dict[str, Any], company: CompanyProfile) -> JobListing:
-        job_id = str(item.get("id"))
-        title = item.get("name", "Untitled Opening").strip()
+        title = str(item.get("name") or "Untitled Opening").strip()
+        job_id = str(item.get("id") or "").strip() or "job"
 
         loc_data = item.get("location") or {}
-        city = loc_data.get("city") or ""
-        country = loc_data.get("country") or "India"
+        if not isinstance(loc_data, dict):
+            loc_data = {}
+        city = str(loc_data.get("city") or "").strip()
+        country = str(loc_data.get("country") or "India").strip() or "India"
         location = f"{city}, {country}".strip(", ") if city else country
         is_remote = bool(loc_data.get("remote")) or "remote" in location.lower() or "remote" in title.lower()
 
         token = company.ats_identifier or company.id
         url = f"https://jobs.smartrecruiters.com/{token}/{job_id}"
 
-        dept = (item.get("department") or {}).get("label")
-        emp_type = (item.get("typeOfEmployment") or {}).get("label", "Full-time")
+        dept_data = item.get("department")
+        dept = dept_data.get("label") if isinstance(dept_data, dict) else (str(dept_data) if dept_data else None)
+        emp_data = item.get("typeOfEmployment")
+        emp_type = emp_data.get("label", "Full-time") if isinstance(emp_data, dict) else str(emp_data or "Full-time")
 
         return JobListing(
             id=f"sr_{company.id}_{job_id}",

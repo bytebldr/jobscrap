@@ -4,6 +4,7 @@ import json
 import sys
 from typing import Any, Dict
 
+from jobscrap import __version__
 from jobscrap.catalog.registry import CompanyCatalog
 from jobscrap.core.models import JobFilter, split_query_terms
 from jobscrap.core.taxonomy import CANONICAL_INDUSTRIES
@@ -77,7 +78,7 @@ def handle_mcp_request(
             "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "jobscrap-mcp", "version": "0.6.0"},
+                "serverInfo": {"name": "jobscrap-mcp", "version": __version__},
             },
         }
     if method == "tools/list":

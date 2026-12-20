@@ -26,6 +26,28 @@ class ZohoRecruitEngine(BaseCareerEngine):
             return "zohorecruit.eu"
         return "zohorecruit.in"
 
+    def _page_name(self, company: CompanyProfile) -> str:
+        """Derive Zoho Recruit careers page name (e.g. 'Careers') from the portal URL."""
+        parsed = urllib.parse.urlparse(company.careers_url or "")
+        parts = [p for p in parsed.path.split("/") if p]
+        for i, part in enumerate(parts[:-1]):
+            if part.lower() == "jobs":
+                return parts[i + 1]
+        if parts and parts[0].lower() != "recruit":
+            return parts[-1]
+        return "Careers"
+
+    def _jobs_url(self, company: CompanyProfile) -> str:
+        slug = company.ats_identifier or company.id
+        z_domain = self._base_domain(company)
+        base = company.api_endpoint or f"https://{slug}.{z_domain}/recruit/v2/public/Job_Openings"
+        parsed = urllib.parse.urlparse(base)
+        query = urllib.parse.parse_qs(parsed.query)
+        if "pagename" not in query:
+            query["pagename"] = [self._page_name(company)]
+        query_str = urllib.parse.urlencode({k: v[0] for k, v in query.items()})
+        return urllib.parse.urlunparse(parsed._replace(query=query_str))
+
     def _parse_job(self, item: Dict[str, Any], company: CompanyProfile, slug: str) -> JobListing:
         title = str(item.get("Posting_Title") or item.get("Job_Opening_Name") or item.get("title") or "Untitled Opening").strip()
         raw_id = str(item.get("id") or "").strip()
@@ -56,7 +78,7 @@ class ZohoRecruitEngine(BaseCareerEngine):
             company=company.name,
             title=title,
             location=location,
-            url=str(item.get("Job_Opening_URL") or f"https://{slug}.{z_domain}/jobs/Careers/{job_id}"),
+            url=str(item.get("$url") or item.get("Job_Opening_URL") or f"https://{slug}.{z_domain}/jobs/Careers/{job_id}"),
             description=_clean_html(item.get("Job_Description") or item.get("description")),
             is_remote=is_remote,
             job_type=job_type,
@@ -77,14 +99,12 @@ class ZohoRecruitEngine(BaseCareerEngine):
 
     def fetch_jobs(self, company: CompanyProfile) -> List[JobListing]:
         slug = company.ats_identifier or company.id
-        z_domain = self._base_domain(company)
-        url = company.api_endpoint or f"https://{slug}.{z_domain}/recruit/v2/public/Job_Openings"
+        url = self._jobs_url(company)
         resp = self.session.get_sync(url)
         return [self._parse_job(j, company, slug) for j in self._extract_items(resp.json())]
 
     async def fetch_jobs_async(self, company: CompanyProfile) -> List[JobListing]:
         slug = company.ats_identifier or company.id
-        z_domain = self._base_domain(company)
-        url = company.api_endpoint or f"https://{slug}.{z_domain}/recruit/v2/public/Job_Openings"
+        url = self._jobs_url(company)
         resp = await self.session.get_async(url)
         return [self._parse_job(j, company, slug) for j in self._extract_items(resp.json())]

@@ -5,6 +5,7 @@ import html
 import logging
 import re
 import time
+from dataclasses import replace
 from typing import Callable, Dict, List, Optional, Union
 
 from jobscrap.catalog.registry import CompanyCatalog
@@ -23,8 +24,8 @@ from jobscrap.discovery.resolver import CompanyResolver
 from jobscrap.engines import get_engine, is_supported
 from jobscrap.pipeline.dedup import deduplicate_jobs
 from jobscrap.pipeline.enrichment import enrich_job
+from jobscrap.pipeline.webhook import send_webhook_alert
 from jobscrap.storage.store import JobStore
-from utils import send_webhook_alert
 
 logger = logging.getLogger("jobscrap")
 
@@ -163,36 +164,50 @@ class JobScraper:
                     try:
                         engine = get_engine(comp.ats_type, config=self.config, session=pooled_session)
                         jobs = await asyncio.wait_for(engine.fetch_jobs_async(comp), timeout=30.0)
-                        return comp, jobs, ctx
+                        return comp, jobs, ctx, None
+                    except Exception as exc:
+                        return comp, None, ctx, exc
                     finally:
                         CONDITIONAL_CTX.reset(tok)
 
             tasks = [asyncio.create_task(process_company(comp)) for comp in targets]
-            task_to_comp = {t: comp for t, comp in zip(tasks, targets)}
 
             for fut in asyncio.as_completed(tasks):
-                comp = task_to_comp.get(fut)
-                try:
-                    comp, jobs, ctx = await fut
-                except NotModifiedError:
-                    if comp and persist:
+                comp, jobs, ctx, outcome = await fut
+                if isinstance(outcome, NotModifiedError):
+                    if persist:
                         await asyncio.to_thread(self.store.update_sync_state, comp.id)
                     continue
-                except Exception as res:
+                if isinstance(outcome, Exception):
                     companies_failed += 1
-                    err_str = str(res)
-                    if comp:
-                        errors[comp.id] = err_str
-                        logger.debug(f"Sync failed for {comp.name}: {err_str}")
-                        if persist:
-                            await asyncio.to_thread(self.store.update_sync_state, comp.id, failed=True, error=err_str)
-                        if comp.domain and ("HTTP 404" in err_str or "HTTP 410" in err_str):
-                            try:
-                                re_prof = await asyncio.wait_for(self.resolver.resolve_async(comp.domain), timeout=10.0)
-                                if re_prof.ats_type != comp.ats_type or re_prof.ats_identifier != comp.ats_identifier:
-                                    self.catalog.add(re_prof, persist=True)
-                            except Exception:
-                                pass
+                    err_str = str(outcome)
+                    errors[comp.id] = err_str
+                    logger.debug(f"Sync failed for {comp.name}: {err_str}")
+                    if persist:
+                        await asyncio.to_thread(self.store.update_sync_state, comp.id, failed=True, error=err_str)
+                    if comp.domain and ("HTTP 404" in err_str or "HTTP 410" in err_str):
+                        try:
+                            re_prof = await asyncio.wait_for(
+                                self.resolver.resolve_async(comp.domain, force=True), timeout=10.0
+                            )
+                            if re_prof.ats_type != comp.ats_type or re_prof.ats_identifier != comp.ats_identifier:
+                                updated = CompanyProfile(
+                                    id=comp.id,
+                                    name=comp.name,
+                                    domain=comp.domain,
+                                    careers_url=re_prof.careers_url or comp.careers_url,
+                                    industry=comp.industry,
+                                    hq_location=comp.hq_location,
+                                    tier=comp.tier,
+                                    ats_type=re_prof.ats_type,
+                                    ats_identifier=re_prof.ats_identifier,
+                                    api_endpoint=re_prof.api_endpoint,
+                                    is_verified=re_prof.is_verified,
+                                    tags=comp.tags,
+                                )
+                                self.catalog.add(updated, persist=True)
+                        except Exception:
+                            pass
                     continue
 
                 total_fetched += len(jobs)
@@ -310,26 +325,16 @@ class JobScraper:
     ) -> None:
         """Staggered Tier 1 -> Tier 2 -> Tier 3 background sync scheduler with delta tracking."""
         base_flt = job_filter or JobFilter()
-        tiers = [base_flt.tier] if base_flt.tier is not None else [1, 2, 3]
+        explicit_tiers = base_flt.parsed_tiers()
+        tiers = explicit_tiers if explicit_tiers else [1, 2, 3]
         cycle = 0
         while max_cycles is None or cycle < max_cycles:
             cycle += 1
             for t in tiers:
                 # Tier 1 runs every cycle, Tier 2 every 2nd, Tier 3 every 4th
-                if base_flt.tier is None and ((t == 2 and cycle % 2 != 0) or (t == 3 and cycle % 4 != 0)):
+                if not explicit_tiers and ((t == 2 and cycle % 2 != 0) or (t == 3 and cycle % 4 != 0)):
                     continue
-                tier_flt = JobFilter(
-                    companies=base_flt.companies,
-                    exclude_companies=base_flt.exclude_companies,
-                    industry=base_flt.industry,
-                    tier=t,
-                    ats_type=base_flt.ats_type,
-                    raw_query=base_flt.raw_query,
-                    keywords=base_flt.keywords,
-                    exclude_keywords=base_flt.exclude_keywords,
-                    locations=base_flt.locations,
-                    only_new=True,
-                )
+                tier_flt = replace(base_flt, tier=t, only_new=True)
                 res = self.sync_jobs(job_filter=tier_flt, concurrency=concurrency, persist=True)
                 logger.info(
                     f"[Daemon cycle {cycle} Tier {t}] scanned={res.companies_scanned} "
@@ -364,7 +369,8 @@ class JobScraper:
             persist=True,
             limit=limit,
         )
-        return result.all_matched_jobs
+        result.all_matched_jobs.sort(key=lambda j: j.posted_date or j.scraped_at or "", reverse=True)
+        return result.all_matched_jobs[:limit] if limit else result.all_matched_jobs
 
     def search_companies(
         self,

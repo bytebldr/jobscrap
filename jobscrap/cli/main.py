@@ -64,7 +64,17 @@ def _add_filter_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true", help="Output raw JSON")
 
 
+def _configure_console_streams() -> None:
+    """Avoid UnicodeEncodeError for emoji/rupee output on legacy Windows consoles."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
 def main():
+    _configure_console_streams()
     parser = argparse.ArgumentParser(
         prog="jobscrap",
         description="JobScrap v0.5 — Autonomous Direct Company Career & ATS Job Scraper",

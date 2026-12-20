@@ -56,6 +56,15 @@ Instead of scraping third-party job boards that introduce multi-day delays, expi
 
 ---
 
+## AI Coding Agent Integration
+
+Point any AI coding agent (Antigravity, Claude Code, Cursor, Codex, Copilot) at this repository and ask it to wire JobScrap into your app. Agents should read:
+
+- [`AGENTS.md`](AGENTS.md) — quick repo map and entrypoint.
+- [`skills/jobscrap/SKILL.md`](skills/jobscrap/SKILL.md) — complete integration guide covering drop-in installation, every REST endpoint, all `JobFilter` options, built-in `role_presets` (`tech_support`, `it_support`, `backend`, `frontend`, `fullstack`, `devops`, `data`, `ai_ml`, `qa`, `security`, `mobile`, `product`, `design`, `sales`), `title_only` matching, resume matching, RSS feeds, and webhook alerts.
+
+---
+
 ## Supported Career Engines
 
 | Engine | Protocol | Pagination |

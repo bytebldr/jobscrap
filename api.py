@@ -6,15 +6,26 @@ import io
 import ipaddress
 import os
 import threading
-from typing import Optional
+from dataclasses import fields
+from typing import Any, Optional
 from fastapi import BackgroundTasks, Body, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 
 from xml.sax.saxutils import escape as xml_escape
 
+from jobscrap import __version__
 from jobscrap.catalog.registry import CompanyCatalog
-from jobscrap.core.models import JobFilter, normalize_filter_value, split_query_terms
+from jobscrap.core.models import (
+    FILTER_OPTIONS,
+    ROLE_CATEGORIES,
+    ROLE_PRESETS,
+    JobFilter,
+    normalize_filter_value,
+    resolve_role_preset,
+    split_query_terms,
+)
+from jobscrap.core.session import is_safe_url
 from jobscrap.core.taxonomy import CANONICAL_INDUSTRIES, normalize_industry
 from jobscrap.pipeline.enrichment import extract_skills, extract_yoe, score_job_match
 from jobscrap.pipeline.nl_search import parse_nl_query
@@ -24,7 +35,7 @@ from jobscrap.storage.store import JobStore
 app = FastAPI(
     title="JobScrap Direct Career API",
     description="Autonomous Direct-to-Company Career & Job Aggregator API",
-    version="0.5.0",
+    version=__version__,
 )
 
 _CORS_ORIGINS = [o.strip() for o in os.getenv("JOBSCRAP_CORS_ORIGINS", "*").split(",") if o.strip()]
@@ -51,6 +62,28 @@ def _require_api_key(x_api_key: Optional[str]) -> None:
         raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
 
 
+def _parse_bounded_int(value: Any, field_name: str, default: int, minimum: int, maximum: int) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        raise HTTPException(status_code=400, detail=f"'{field_name}' must be an integer")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail=f"'{field_name}' must be an integer")
+    if parsed < minimum or parsed > maximum:
+        raise HTTPException(status_code=400, detail=f"'{field_name}' must be between {minimum} and {maximum}")
+    return parsed
+
+
+def _validate_webhook_url(url: str) -> None:
+    if not is_safe_url(url):
+        raise HTTPException(
+            status_code=400,
+            detail="'webhook_url' must be a public http(s) URL (no private, local, or metadata hosts)",
+        )
+
+
 def _matching_company_ids(flt: JobFilter) -> Optional[list]:
     if not (flt.industry or flt.parsed_tiers() or flt.exclude_companies or flt.portal_type):
         return None
@@ -61,7 +94,7 @@ def _matching_company_ids(flt: JobFilter) -> Optional[list]:
 def health():
     return {
         "status": "ok",
-        "version": "0.5.0",
+        "version": __version__,
         "catalog_size": len(catalog),
         "stored_jobs": store.stats(),
     }
@@ -233,6 +266,9 @@ def get_filter_facets():
         "catalog_ats_engines": by_ats,
         "catalog_tiers": by_tier,
         "portal_types": {"ats": ats_cnt, "custom": custom_cnt},
+        "role_categories": ROLE_CATEGORIES,
+        "role_presets": sorted(ROLE_PRESETS.keys()),
+        "filter_options": FILTER_OPTIONS,
         **store_facets,
     }
 
@@ -241,6 +277,9 @@ def get_filter_facets():
 async def search_jobs(
     query: Optional[str] = Query(None, description="Boolean, natural-language, or comma/slash-separated keywords"),
     q: Optional[str] = Query(None, description="Shorthand alias for query"),
+    role_category: Optional[str] = Query(None, description="Role category slug(s), comma-separated (e.g. technical_support_it_ops)"),
+    role_preset: Optional[str] = Query(None, description="Sub-role or preset slug(s)/labels, comma-separated (e.g. tech_support_specialist,desktop_network_support)"),
+    title_only: Optional[bool] = Query(None, description="Match query/keywords against job title only (defaults true for role_category/role_preset)"),
     smart: bool = Query(True, description="Auto-parse natural language hints in query when no boolean ops are used"),
     exclude: Optional[str] = Query(None, description="Comma-separated title keywords to exclude"),
     skills: Optional[str] = Query(None, description="Comma-separated required skills (e.g. 'Python,FastAPI')"),
@@ -286,11 +325,28 @@ async def search_jobs(
     if eff_min_salary is None and min_salary_lpa is not None:
         eff_min_salary = int(min_salary_lpa * 100000)
 
+    norm_role_category = normalize_filter_value(role_category)
+    norm_role_preset = normalize_filter_value(role_preset)
+    if norm_role_category and not resolve_role_preset(norm_role_category):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown 'role_category': '{role_category}'. Call GET /filters for valid values.",
+        )
+    if norm_role_preset and not resolve_role_preset(norm_role_preset):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown 'role_preset': '{role_preset}'. Call GET /filters for valid values.",
+        )
+
     is_bool = bool(eff_query and any(op in eff_query for op in (" OR ", " AND ", " NOT ", '"', "(", " -")))
     nl_flt = parse_nl_query(eff_query) if (smart and eff_query and not is_bool and "," not in eff_query and "/" not in eff_query) else None
+    eff_title_only = bool(title_only) if title_only is not None else bool((norm_role_preset or norm_role_category) and not eff_query)
 
     flt = JobFilter(
         raw_query=eff_query if is_bool else None,
+        role_category=norm_role_category,
+        role_preset=norm_role_preset,
+        title_only=eff_title_only,
         keywords=None if is_bool else (nl_flt.keywords if nl_flt else split_query_terms(eff_query)),
         exclude_keywords=split_query_terms(exclude),
         skills=split_query_terms(skills) or (nl_flt.skills if nl_flt else None),
@@ -401,12 +457,29 @@ async def match_resume_to_jobs(
 ):
     """Score and rank live jobs against a candidate resume or skill profile."""
     resume_text = str(payload.get("resume_text") or "")
-    skills = payload.get("skills") or (extract_skills("Resume", resume_text) if resume_text else [])
+    raw_skills = payload.get("skills")
+    if raw_skills is None or raw_skills == "":
+        skills = extract_skills("Resume", resume_text) if resume_text else []
+    elif isinstance(raw_skills, str):
+        skills = split_query_terms(raw_skills) or []
+    elif isinstance(raw_skills, list):
+        skills = [str(s).strip() for s in raw_skills if str(s).strip()]
+    else:
+        raise HTTPException(status_code=400, detail="'skills' must be a list of strings")
     yoe = payload.get("yoe")
-    if yoe is None and resume_text:
+    if yoe is not None and not isinstance(yoe, bool):
+        try:
+            yoe = float(yoe)
+            if yoe.is_integer():
+                yoe = int(yoe)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="'yoe' must be a number")
+    elif yoe is None and resume_text:
         yoe, _ = extract_yoe("", resume_text)
+    elif isinstance(yoe, bool):
+        raise HTTPException(status_code=400, detail="'yoe' must be a number")
     location = payload.get("location")
-    limit = min(max(int(payload.get("limit", 20)), 1), 100)
+    limit = _parse_bounded_int(payload.get("limit"), "limit", 20, 1, 100)
 
     flt = JobFilter(
         locations=split_query_terms(location) if location else None,
@@ -435,8 +508,21 @@ async def create_watch(
     webhook_url = str(payload.get("webhook_url") or "").strip()
     if not webhook_url:
         raise HTTPException(status_code=400, detail="'webhook_url' is required")
-    name = str(payload.get("name") or "Job Watch").strip()
-    flt_dict = payload.get("filter") or {}
+    _validate_webhook_url(webhook_url)
+    name = str(payload.get("name") or "Job Watch").strip() or "Job Watch"
+    flt_dict = payload.get("filter")
+    if flt_dict is None:
+        flt_dict = {}
+    if not isinstance(flt_dict, dict):
+        raise HTTPException(status_code=400, detail="'filter' must be a JSON object")
+    valid_fields = {f.name for f in fields(JobFilter)}
+    unknown_fields = sorted(set(flt_dict) - valid_fields)
+    if unknown_fields:
+        raise HTTPException(status_code=400, detail=f"Unknown filter field(s): {', '.join(unknown_fields)}")
+    try:
+        JobFilter(**flt_dict)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid 'filter': {exc}")
     return await asyncio.to_thread(store.add_watch, name, flt_dict, webhook_url)
 
 
@@ -455,18 +541,20 @@ async def remove_watch(watch_id: str):
 @app.post("/search/nl")
 async def search_jobs_natural_language(
     payload: dict = Body(..., examples=[{"prompt": "remote backend python roles in fintech 0-2 yoe paying >15 LPA", "live": False, "limit": 25}]),
+    x_api_key: Optional[str] = Header(None),
 ):
     """Translate a natural-language prompt into a structured JobFilter and execute search."""
     prompt = str(payload.get("prompt") or "").strip()
     if not prompt:
         raise HTTPException(status_code=400, detail="'prompt' is required")
     live = bool(payload.get("live", False))
-    limit = min(max(int(payload.get("limit", 25)), 1), 100)
+    limit = _parse_bounded_int(payload.get("limit"), "limit", 25, 1, 100)
     use_llm = bool(payload.get("use_llm", False))
 
     flt = parse_nl_query(prompt, use_llm=use_llm)
     if live:
-        flt.max_companies = int(payload.get("max_companies", 25))
+        _require_api_key(x_api_key)
+        flt.max_companies = _parse_bounded_int(payload.get("max_companies"), "max_companies", 25, 1, 500)
         jobs = [j.to_dict() for j in await scraper.search_companies_async(job_filter=flt, limit=limit)]
         mode = "live"
     else:
