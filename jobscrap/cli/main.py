@@ -123,10 +123,39 @@ def main():
     cmd_resolve = subparsers.add_parser("resolve", help="Auto-fingerprint and resolve an unlisted company career portal")
     cmd_resolve.add_argument("domain", help="Company website or domain (e.g. 'cred.club', 'postman.com')")
 
+    # Command: serve (self-hosted full backend)
+    cmd_serve = subparsers.add_parser("serve", help="Start the self-hosted JobScrap REST API backend locally")
+    cmd_serve.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    cmd_serve.add_argument("--port", type=int, default=8000, help="Bind port (default: 8000)")
+    cmd_serve.add_argument("--reload", action="store_true", help="Enable auto-reload for development")
+    cmd_serve.add_argument("--db", help="Custom SQLite path for jobs.db (sets JOBSCRAP_DB_PATH)")
+    cmd_serve.add_argument("--sync-tier", type=int, choices=[1, 2, 3], help="Run an initial sync for this tier before serving")
+
     args = parser.parse_args()
     if not args.command:
         parser.print_help()
         sys.exit(0)
+
+    if args.command == "serve":
+        import os
+
+        if args.db:
+            os.environ["JOBSCRAP_DB_PATH"] = args.db
+        if args.sync_tier:
+            print(f"Running initial Tier {args.sync_tier} sync before starting API...")
+            res = JobScraper().sync_jobs(job_filter=JobFilter(tier=args.sync_tier), persist=True)
+            print(f"Synced {res.companies_scanned} companies (new={len(res.new_jobs)}, failed={res.companies_failed}).")
+        try:
+            import uvicorn
+        except ImportError:
+            print(
+                "FastAPI/Uvicorn not installed. Run: pip install \"jobscrap[api]\" (or pip install fastapi uvicorn)",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        print(f"Starting JobScrap backend at http://{args.host}:{args.port} (docs: /docs)")
+        uvicorn.run("api:app", host=args.host, port=args.port, reload=args.reload)
+        return
 
     scraper = JobScraper()
 

@@ -19,10 +19,10 @@ Pick the simplest option that fits the user's stack:
    ```bash
    pip install "git+https://github.com/bytebldr/jobscrap.git"
    ```
-3. **Run as a standalone REST API (best for Next.js / React / Node / mobile apps)**:
-   ```bash
-   uvicorn api:app --host 0.0.0.0 --port 8000
-   ```
+3. **Run as a standalone self-hosted backend (best for Next.js / React / Node / mobile apps)**:
+   - One-command setup: `bash install.sh` (macOS/Linux) or `.\install.ps1` (Windows PowerShell). This creates `.venv`, installs `.[api]`, copies `.env.example` → `.env`, and verifies the catalog.
+   - Start the full backend: `jobscrap serve --host 127.0.0.1 --port 8000` (add `--sync-tier 1` on first run to populate `jobs.db`, or `--db ./path/to/jobs.db`).
+   - Or install via pip directly: `pip install "jobscrap[api] @ git+https://github.com/bytebldr/jobscrap.git"` then run `jobscrap serve`.
    - Set `JOBSCRAP_API_KEY` in production to protect write/live endpoints (`POST /sync`, `POST /watches`, `DELETE /watches/{id}`, `GET /search?live=true`, `POST /search/nl` with `live=true`). Send it as the `X-API-Key` header.
    - Set `JOBSCRAP_CORS_ORIGINS` (comma-separated origins) to match the frontend URL.
 4. **Use as an MCP server (for AI assistants)**:

@@ -106,9 +106,38 @@ Point any AI coding agent (Antigravity, Claude Code, Cursor, Codex, Copilot) at 
 
 Requires Python 3.10 or higher.
 
+### Self-Hosted Full Backend (One-Command Local Install)
+
+JobScrap runs completely on your own machine or server — no cloud hosting required. Clone and run the installer for your OS:
+
+**Windows (PowerShell):**
+```powershell
+git clone https://github.com/bytebldr/jobscrap.git
+cd jobscrap
+.\install.ps1
+.\.venv\Scripts\jobscrap.exe serve --host 127.0.0.1 --port 8000
+```
+
+**macOS / Linux:**
+```bash
+git clone https://github.com/bytebldr/jobscrap.git
+cd jobscrap
+bash install.sh
+./.venv/bin/jobscrap serve --host 127.0.0.1 --port 8000
+```
+
+Use `--sync-tier 1` on first run to populate `jobs.db` before serving, or `--db ./custom_jobs.db` to point at another SQLite path.
+
 ### Install into Another Python Application
 
-Install directly from GitHub into your project's virtual environment:
+Install the full backend (library + REST API + CLI) directly from GitHub:
+
+```bash
+pip install "jobscrap[api] @ git+https://github.com/bytebldr/jobscrap.git"
+jobscrap serve --host 127.0.0.1 --port 8000
+```
+
+Or library-only:
 
 ```bash
 pip install "git+https://github.com/bytebldr/jobscrap.git"
