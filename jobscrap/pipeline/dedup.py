@@ -2,8 +2,24 @@
 
 import re
 from typing import Any, Dict, List, Set
+import urllib.parse
 import uuid
 from jobscrap.core.models import JobListing
+
+_TRACKING_PARAMS = {"utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "gh_src", "lever-source", "ref", "source"}
+
+
+def strip_tracking_params(url: str) -> str:
+    """Remove analytics/tracking query parameters while preserving job IDs like gh_jid."""
+    if not url or "?" not in url:
+        return url
+    try:
+        parsed = urllib.parse.urlparse(url)
+        pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=False)
+        kept = [(k, v) for k, v in pairs if k.lower() not in _TRACKING_PARAMS and not k.lower().startswith("utm_")]
+        return urllib.parse.urlunparse(parsed._replace(query=urllib.parse.urlencode(kept)))
+    except Exception:
+        return url
 
 def tokenize(text: str) -> Set[str]:
     return set(re.findall(r"\w+", text.lower()))
@@ -21,6 +37,7 @@ def deduplicate_jobs(jobs: List[JobListing], threshold: float = 0.75) -> List[Jo
     buckets: Dict[str, List[tuple[JobListing, Set[str]]]] = {}
 
     for job in jobs:
+        job.url = strip_tracking_params(job.url)
         tokens = tokenize(f"{job.title} {job.company} {job.location}")
         bucket_key = (job.company or "").strip().lower()
         pool = buckets.setdefault(bucket_key, [])

@@ -11,3 +11,11 @@ __pycache__/
 build/
 dist/
 *.egg-info/
+# Local studio/tool artifacts
+build-activity.log
+capture/
+craft.json
+feed.json
+inbox/
+investigation.cany/
+usage.json

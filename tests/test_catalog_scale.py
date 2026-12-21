@@ -173,9 +173,10 @@ class TestCatalogScale(unittest.TestCase):
             sample_candidates = random.sample(candidates, min(2, len(candidates)))
             for comp_dict in sample_candidates:
                 company_name = comp_dict["name"]
+                company_id = comp_dict["id"]
                 metrics[ats]["tested"] += 1
                 try:
-                    jobs = self.scraper.get_company_jobs(company_name)
+                    jobs = self.scraper.get_company_jobs(company_id, persist=False)
                     metrics[ats]["success"] += 1
                     metrics[ats]["jobs_found"] += len(jobs)
                     logger.info(f"[{ats.upper()}] {company_name}: successfully fetched {len(jobs)} live jobs.")

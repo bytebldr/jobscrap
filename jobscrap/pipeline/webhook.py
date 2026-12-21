@@ -28,6 +28,9 @@ def send_webhook_alert(job: Dict[str, Any], webhook_url: Optional[str] = None) -
                 f"🔗 {job.get('url', '')}"
             )
         }
-        requests.post(url, json=payload, timeout=5, allow_redirects=False)
+        resp = requests.post(url, json=payload, timeout=5, allow_redirects=False)
+        status = getattr(resp, "status_code", 200)
+        if isinstance(status, int) and status >= 400:
+            logger.warning(f"Webhook delivery returned HTTP {status} for {url.split('/api/', 1)[0]}/***")
     except Exception as e:
-        logger.warning(f"Webhook delivery failed: {e}")
+        logger.warning(f"Webhook delivery failed ({type(e).__name__})")

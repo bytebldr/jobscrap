@@ -19,6 +19,13 @@ _LOCATION_ALIAS_GROUPS = (
     ("chennai", "madras"),
     ("kolkata", "calcutta"),
     ("hyderabad", "hyd"),
+    ("new york", "new york city", "nyc"),
+    ("san francisco", "san fran", "bay area"),
+    ("munich", "muenchen"),
+    ("kyiv", "kiev"),
+    ("mexico city", "cdmx"),
+    ("sao paulo", "sampa"),
+    ("tel aviv", "tel-aviv"),
 )
 
 _EXP_ALIASES = {
@@ -110,7 +117,7 @@ def infer_experience_level(title: str, description: str = "", job_type: str = "f
     desc_l = (description or "").lower()
 
     if job_type == "internship" or re.search(
-        r"\b(intern|internship|trainee|apprentice|fresher|graduate|entry[\s-]level|junior|jr\.?|l1|tier\s*1)\b",
+        r"\b(intern|internship|trainee|apprentice|fresher|graduate|entry[\s-]level|junior|jr\.?)\b",
         title_l,
     ):
         return "fresher"
@@ -120,6 +127,9 @@ def infer_experience_level(title: str, description: str = "", job_type: str = "f
 
     if re.search(r"\b(senior|sr\.?|iii|iv)\b", title_l):
         return "senior"
+
+    if re.search(r"\b(l1|tier\s*1)\b", title_l):
+        return "fresher"
 
     if re.search(
         r"\b(0\s*[-–to]+\s*[12]\s*(?:years?|yrs?)|fresher|entry[\s-]level|no prior experience)\b",
@@ -202,8 +212,16 @@ class SalaryRange:
     max_inr: Optional[int] = None
     currency: str = "INR"
     raw_text: Optional[str] = None
+    min_amount: Optional[float] = None
+    max_amount: Optional[float] = None
+    period: str = "annual"
 
     def display(self) -> str:
+        if self.currency != "INR" and (self.min_amount is not None or self.max_amount is not None):
+            low = f"{self.min_amount:,.0f}" if self.min_amount is not None else None
+            high = f"{self.max_amount:,.0f}" if self.max_amount is not None else None
+            amount = f"{low} - {high}" if low and high and low != high else (low or high or "")
+            return f"{self.currency} {amount}".strip()
         if self.min_inr and self.max_inr:
             if self.min_inr == self.max_inr:
                 return f"₹{self.min_inr:,}"
@@ -288,6 +306,7 @@ class JobListing:
         d = asdict(self)
         if self.salary:
             d["salary"] = self.salary.display()
+            d["salary_details"] = asdict(self.salary)
         return d
 
     def to_json(self) -> str:
@@ -512,7 +531,7 @@ class JobFilter:
 
 @dataclass
 class SyncResult:
-    """Summary of an incremental multi-company job sync run."""
+    """Summary of a multi-company scan and its latest-snapshot persistence outcome."""
 
     companies_scanned: int
     companies_failed: int
@@ -522,6 +541,7 @@ class SyncResult:
     all_matched_jobs: List[JobListing]
     closed_count: int = 0
     errors: Dict[str, str] = field(default_factory=dict)
+    snapshot_status: str = "not_requested"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -531,6 +551,7 @@ class SyncResult:
             "total_matched": self.total_matched,
             "new_jobs_count": len(self.new_jobs),
             "closed_count": self.closed_count,
+            "snapshot_status": self.snapshot_status,
             "new_jobs": [j.to_dict() for j in self.new_jobs],
             "errors": self.errors,
         }

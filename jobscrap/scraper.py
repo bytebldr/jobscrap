@@ -5,8 +5,10 @@ import html
 import logging
 import re
 import time
+import uuid
 from dataclasses import replace
-from typing import Callable, Dict, List, Optional, Union
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, List, Optional, Union
 
 from jobscrap.catalog.registry import CompanyCatalog
 from jobscrap.core.config import JobScrapConfig
@@ -138,25 +140,60 @@ class JobScraper:
         and identify newly opened vs closed jobs.
         """
         flt = job_filter or JobFilter()
+        scan_id = str(uuid.uuid4())
+        started_at = datetime.now(timezone.utc).isoformat()
         targets = await self._select_target_companies_async(flt)
         if freshness_ttl_seconds is not None:
             targets = [t for t in targets if not self.store.should_skip_sync(t.id, freshness_ttl_seconds)]
 
-        sem = asyncio.Semaphore(concurrency)
+        if persist:
+            await asyncio.to_thread(self.store.start_latest_scan, scan_id, started_at, len(targets))
+
+        if not targets:
+            completed_at = datetime.now(timezone.utc).isoformat()
+            if persist:
+                await asyncio.to_thread(
+                    self.store.finish_latest_scan,
+                    scan_id,
+                    status="preserved_no_targets",
+                    completed_at=completed_at,
+                    companies_scanned=0,
+                    companies_failed=0,
+                    total_fetched=0,
+                    total_matched=0,
+                    message="No companies matched the scan filters.",
+                )
+            return SyncResult(
+                companies_scanned=0,
+                companies_failed=0,
+                total_fetched=0,
+                total_matched=0,
+                new_jobs=[],
+                all_matched_jobs=[],
+                snapshot_status="preserved_no_targets" if persist else "not_requested",
+            )
+
+        sem = asyncio.Semaphore(max(1, concurrency))
         total_fetched = 0
         companies_failed = 0
-        closed_total = 0
         all_matched: List[JobListing] = []
-        all_new: List[JobListing] = []
         errors: Dict[str, str] = {}
+        jobs_by_company: Dict[str, List[JobListing]] = {}
+        successful_contexts: Dict[str, Dict[str, Any]] = {}
 
         async with HttpSession(self.config) as pooled_session:
             async def process_company(comp: CompanyProfile):
                 async with sem:
+                    started = time.monotonic()
                     st = await asyncio.to_thread(self.store.get_sync_state, comp.id) if persist else None
+                    has_cached_jobs = (
+                        await asyncio.to_thread(self.store.company_has_jobs, comp.id)
+                        if persist and st and (st.get("etag") or st.get("last_modified"))
+                        else False
+                    )
                     ctx: Dict[str, Optional[str]] = {
-                        "etag": st.get("etag") if st else None,
-                        "last_modified": st.get("last_modified") if st else None,
+                        "etag": st.get("etag") if st and has_cached_jobs else None,
+                        "last_modified": st.get("last_modified") if st and has_cached_jobs else None,
                         "resp_etag": None,
                         "resp_last_modified": None,
                     }
@@ -164,27 +201,37 @@ class JobScraper:
                     try:
                         engine = get_engine(comp.ats_type, config=self.config, session=pooled_session)
                         jobs = await asyncio.wait_for(engine.fetch_jobs_async(comp), timeout=30.0)
-                        return comp, jobs, ctx, None
+                        return comp, jobs, ctx, None, int((time.monotonic() - started) * 1000)
                     except Exception as exc:
-                        return comp, None, ctx, exc
+                        return comp, None, ctx, exc, int((time.monotonic() - started) * 1000)
                     finally:
                         CONDITIONAL_CTX.reset(tok)
 
             tasks = [asyncio.create_task(process_company(comp)) for comp in targets]
-
             for fut in asyncio.as_completed(tasks):
-                comp, jobs, ctx, outcome = await fut
+                comp, jobs, ctx, outcome, duration_ms = await fut
                 if isinstance(outcome, NotModifiedError):
-                    if persist:
-                        await asyncio.to_thread(self.store.update_sync_state, comp.id)
-                    continue
+                    jobs = await asyncio.to_thread(self.store.get_company_job_listings, comp.id) if persist else []
+                    if not jobs:
+                        outcome = RuntimeError("ATS returned not-modified but no cached jobs exist for this company")
+                    else:
+                        outcome = None
+                        successful_contexts[comp.id] = {
+                            "ctx": ctx, "duration_ms": duration_ms, "jobs_count": len(jobs),
+                        }
                 if isinstance(outcome, Exception):
                     companies_failed += 1
                     err_str = str(outcome)
                     errors[comp.id] = err_str
                     logger.debug(f"Sync failed for {comp.name}: {err_str}")
                     if persist:
-                        await asyncio.to_thread(self.store.update_sync_state, comp.id, failed=True, error=err_str)
+                        await asyncio.to_thread(
+                            self.store.update_sync_state,
+                            comp.id,
+                            failed=True,
+                            error=err_str,
+                            duration_ms=duration_ms,
+                        )
                     if comp.domain and ("HTTP 404" in err_str or "HTTP 410" in err_str):
                         try:
                             re_prof = await asyncio.wait_for(
@@ -207,50 +254,97 @@ class JobScraper:
                                 )
                                 self.catalog.add(updated, persist=True)
                         except Exception:
-                            pass
+                            logger.debug("Could not refresh company ATS profile for %s", comp.name, exc_info=True)
                     continue
 
+                jobs = jobs or []
+                jobs_by_company[comp.id] = jobs
+                successful_contexts[comp.id] = {
+                    "ctx": ctx, "duration_ms": duration_ms, "jobs_count": len(jobs),
+                }
                 total_fetched += len(jobs)
-
-                if persist:
-                    new_for_comp, closed_cnt = await asyncio.to_thread(self.store.sync_company_jobs, comp.id, jobs)
-                    if ctx.get("resp_etag") or ctx.get("resp_last_modified"):
-                        await asyncio.to_thread(
-                            self.store.update_sync_state,
-                            comp.id,
-                            etag=ctx.get("resp_etag"),
-                            last_modified=ctx.get("resp_last_modified"),
-                        )
-                    closed_total += closed_cnt
-                    new_ids = {j.id for j in new_for_comp}
-                else:
-                    new_ids = {j.id for j in jobs}
-
-                for j in jobs:
-                    if flt.matches_job(j):
-                        all_matched.append(j)
-                        if j.id in new_ids:
-                            all_new.append(j)
+                all_matched.extend(j for j in jobs if flt.matches_job(j))
 
         deduped_matched = deduplicate_jobs(all_matched)
-        deduped_new = deduplicate_jobs(all_new)
-
         if limit is not None:
             deduped_matched = deduped_matched[:limit]
+
+        snapshot_status = "not_requested"
+        new_ids: set = set()
+        completed_at = datetime.now(timezone.utc).isoformat()
+        if persist:
+            if companies_failed:
+                snapshot_status = "preserved_partial"
+            else:
+                previous_target_jobs = await asyncio.to_thread(
+                    self.store.count_jobs_for_companies, [target.id for target in targets]
+                )
+                if total_fetched == 0 and previous_target_jobs > 0:
+                    snapshot_status = "preserved_empty"
+                else:
+                    sync_metadata = {}
+                    for company_id, values in successful_contexts.items():
+                        ctx = values["ctx"]
+                        company_jobs = jobs_by_company.get(company_id, [])
+                        sync_metadata[company_id] = {
+                            "etag": ctx.get("resp_etag") or ctx.get("etag"),
+                            "last_modified": ctx.get("resp_last_modified") or ctx.get("last_modified"),
+                            "duration_ms": values["duration_ms"],
+                            "jobs_count": values["jobs_count"],
+                            "payload_hash": None,
+                        }
+                    try:
+                        new_jobs = await asyncio.to_thread(
+                            self.store.replace_latest_scan,
+                            jobs_by_company,
+                            scan_id=scan_id,
+                            started_at=started_at,
+                            completed_at=completed_at,
+                            companies_targeted=len(targets),
+                            companies_scanned=len(jobs_by_company),
+                            total_fetched=total_fetched,
+                            total_matched=len(deduped_matched),
+                            sync_metadata=sync_metadata,
+                        )
+                        new_ids = {j.id for j in new_jobs}
+                        snapshot_status = "committed"
+                    except Exception as exc:
+                        snapshot_status = "preserved_storage_error"
+                        errors["snapshot"] = str(exc)
+                        logger.exception("Could not commit latest scan snapshot")
+
+            if snapshot_status != "committed":
+                await asyncio.to_thread(
+                    self.store.finish_latest_scan,
+                    scan_id,
+                    status=snapshot_status,
+                    completed_at=completed_at,
+                    companies_scanned=len(jobs_by_company),
+                    companies_failed=companies_failed,
+                    total_fetched=total_fetched,
+                    total_matched=len(deduped_matched),
+                    message="; ".join(errors.values())[:500] if errors else snapshot_status.replace("_", " "),
+                )
+
+        if not persist:
+            new_ids = {job.id for job in deduped_matched}
+        deduped_new = deduplicate_jobs([job for job in all_matched if job.id in new_ids])
+        if limit is not None:
             deduped_new = deduped_new[:limit]
 
-        if persist and deduped_new:
+        if persist and snapshot_status == "committed" and deduped_new:
             await asyncio.to_thread(self._dispatch_watches, deduped_new)
 
         return SyncResult(
-            companies_scanned=len(targets),
+            companies_scanned=len(jobs_by_company) + companies_failed,
             companies_failed=companies_failed,
             total_fetched=total_fetched,
             total_matched=len(deduped_matched),
             new_jobs=deduped_new,
             all_matched_jobs=deduped_matched,
-            closed_count=closed_total,
+            closed_count=0,
             errors=errors,
+            snapshot_status=snapshot_status,
         )
 
     def _dispatch_watches(self, new_jobs: List[JobListing]) -> int:

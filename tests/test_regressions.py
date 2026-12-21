@@ -15,6 +15,64 @@ from jobscrap.core.session import CONDITIONAL_CTX
 
 
 class TestSyncRegressions(unittest.TestCase):
+    def test_completed_scan_replaces_the_previous_job_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = JobStore(db_path=Path(tmpdir) / "latest.db")
+            scraper = JobScraper(catalog=CompanyCatalog(), store=store)
+            company = scraper.catalog.get("Sarvam AI")
+            old_job = JobListing(
+                id="old_snapshot_job", source="greenhouse", source_type="ats",
+                company="Previously Scanned Co", title="Old Engineer",
+                location="Remote", url="https://example.com/old",
+            )
+            store.sync_company_jobs("previous-company", [old_job])
+            new_job = JobListing(
+                id="new_snapshot_job", source="greenhouse", source_type="ats",
+                company="Sarvam AI", title="Backend Engineer",
+                location="Bengaluru", url="https://example.com/new",
+            )
+
+            class FakeEngine:
+                async def fetch_jobs_async(self, comp):
+                    return [new_job]
+
+            with patch("jobscrap.scraper.get_engine", return_value=FakeEngine()):
+                result = scraper.sync_jobs(
+                    job_filter=JobFilter(companies=["Sarvam AI"]), persist=True
+                )
+
+            self.assertEqual(result.snapshot_status, "committed")
+            self.assertIsNone(store.get_job(old_job.id))
+            self.assertIsNotNone(store.get_job(new_job.id))
+            self.assertEqual(store.stats()["live_jobs"], 1)
+
+    def test_incomplete_or_suspicious_empty_scan_preserves_latest_snapshot(self):
+        for outcome, expected_status in (("failure", "preserved_partial"), ("empty", "preserved_empty")):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmpdir:
+                store = JobStore(db_path=Path(tmpdir) / "preserve.db")
+                scraper = JobScraper(catalog=CompanyCatalog(), store=store)
+                company = scraper.catalog.get("Sarvam AI")
+                existing = JobListing(
+                    id="existing_snapshot_job", source="greenhouse", source_type="ats",
+                    company="Sarvam AI", title="Existing Engineer",
+                    location="Bengaluru", url="https://example.com/existing",
+                )
+                store.sync_company_jobs(company.id, [existing])
+
+                class FakeEngine:
+                    async def fetch_jobs_async(self, comp):
+                        if outcome == "failure":
+                            raise RuntimeError("ATS unavailable")
+                        return []
+
+                with patch("jobscrap.scraper.get_engine", return_value=FakeEngine()):
+                    result = scraper.sync_jobs(
+                        job_filter=JobFilter(companies=["Sarvam AI"]), persist=True
+                    )
+
+                self.assertEqual(result.snapshot_status, expected_status)
+                self.assertIsNotNone(store.get_job(existing.id))
+
     def test_sync_maps_errors_and_not_modified_to_company(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             store = JobStore(db_path=Path(tmpdir) / "sync_err.db")
@@ -46,15 +104,23 @@ class TestSyncRegressions(unittest.TestCase):
                 self.assertIn(supabase_id, res.errors)
                 self.assertEqual(res.errors[supabase_id], "boom")
                 self.assertNotIn(sarvam_id, res.errors)
-                self.assertEqual(len(res.new_jobs), 1)
-                self.assertEqual(store.get_sync_state(sarvam_id)["etag"], '"v1"')
+                self.assertEqual(len(res.all_matched_jobs), 1)
+                self.assertEqual(res.snapshot_status, "preserved_partial")
+                self.assertIsNone(store.get_job(fake_job.id))
+                self.assertIsNone(store.get_sync_state(sarvam_id))
                 self.assertEqual(store.get_sync_state(supabase_id)["consecutive_failures"], 1)
 
                 res2 = scraper.sync_jobs(
                     job_filter=JobFilter(companies=["Sarvam AI"]), persist=True
                 )
                 self.assertEqual(res2.companies_failed, 0)
-                self.assertEqual(len(res2.new_jobs), 0)
+                self.assertEqual(len(res2.new_jobs), 1)
+                self.assertEqual(store.get_sync_state(sarvam_id)["etag"], '"v1"')
+                res3 = scraper.sync_jobs(
+                    job_filter=JobFilter(companies=["Sarvam AI"]), persist=True
+                )
+                self.assertEqual(res3.companies_failed, 0)
+                self.assertEqual(len(res3.new_jobs), 0)
                 self.assertEqual(store.get_sync_state(sarvam_id)["consecutive_failures"], 0)
 
     def test_daemon_preserves_all_filters_and_explicit_string_tier(self):

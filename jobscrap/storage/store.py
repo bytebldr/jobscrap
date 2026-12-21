@@ -1,6 +1,7 @@
 """SQLite persistence store with incremental new-job detection and filtered search."""
 
 import contextlib
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -13,6 +14,7 @@ import uuid
 from jobscrap.core.models import (
     JobFilter,
     JobListing,
+    SalaryRange,
     compute_posted_after,
     expand_location_aliases,
     normalize_experience_level,
@@ -40,12 +42,117 @@ VALID_ATS_SOURCES = (
     "ukg", "dayforce", "icims", "oraclecloud", "taleo", "successfactors",
 )
 
+_UPSERT_JOB_SQL = """
+    INSERT INTO jobs (
+        id, source, source_type, company, company_id, title, location, url,
+        description, is_remote, work_mode, job_type, experience_level, department,
+        posted_date, first_seen_at, last_seen_at, scraped_at, status,
+        dedup_group_id, min_salary_inr, max_salary_inr, salary_currency,
+        salary_raw_text, salary_min_amount, salary_max_amount, salary_period,
+        skills, min_yoe, max_yoe, visa_sponsored, country,
+        summary, raw_metadata
+    ) VALUES (
+        :id, :source, :source_type, :company, :company_id, :title, :location, :url,
+        :description, :is_remote, :work_mode, :job_type, :experience_level, :department,
+        :posted_date, :first_seen_at, :last_seen_at, :scraped_at, 'live',
+        :dedup_group_id, :min_salary_inr, :max_salary_inr, :salary_currency,
+        :salary_raw_text, :salary_min_amount, :salary_max_amount, :salary_period,
+        :skills, :min_yoe, :max_yoe, :visa_sponsored, :country,
+        :summary, :raw_metadata
+    ) ON CONFLICT(id) DO UPDATE SET
+        source=excluded.source,
+        source_type=excluded.source_type,
+        company=excluded.company,
+        company_id=excluded.company_id,
+        title=excluded.title,
+        location=excluded.location,
+        url=excluded.url,
+        description=excluded.description,
+        is_remote=excluded.is_remote,
+        work_mode=excluded.work_mode,
+        job_type=excluded.job_type,
+        experience_level=excluded.experience_level,
+        department=excluded.department,
+        posted_date=COALESCE(excluded.posted_date, jobs.posted_date),
+        first_seen_at=CASE WHEN jobs.status = 'closed' THEN excluded.first_seen_at ELSE jobs.first_seen_at END,
+        last_seen_at=excluded.last_seen_at,
+        scraped_at=excluded.scraped_at,
+        status='live',
+        dedup_group_id=COALESCE(excluded.dedup_group_id, jobs.dedup_group_id),
+        min_salary_inr=COALESCE(excluded.min_salary_inr, jobs.min_salary_inr),
+        max_salary_inr=COALESCE(excluded.max_salary_inr, jobs.max_salary_inr),
+        salary_currency=COALESCE(excluded.salary_currency, jobs.salary_currency),
+        salary_raw_text=COALESCE(excluded.salary_raw_text, jobs.salary_raw_text),
+        salary_min_amount=COALESCE(excluded.salary_min_amount, jobs.salary_min_amount),
+        salary_max_amount=COALESCE(excluded.salary_max_amount, jobs.salary_max_amount),
+        salary_period=COALESCE(excluded.salary_period, jobs.salary_period),
+        skills=excluded.skills,
+        min_yoe=COALESCE(excluded.min_yoe, jobs.min_yoe),
+        max_yoe=COALESCE(excluded.max_yoe, jobs.max_yoe),
+        visa_sponsored=COALESCE(excluded.visa_sponsored, jobs.visa_sponsored),
+        country=COALESCE(excluded.country, jobs.country),
+        summary=COALESCE(NULLIF(excluded.summary, ''), jobs.summary),
+        raw_metadata=excluded.raw_metadata
+"""
+
+
+def _upsert_job(conn: sqlite3.Connection, job: JobListing, company_id: str, now: str, first_seen_at: str) -> None:
+    conn.execute(
+        _UPSERT_JOB_SQL,
+        {
+            "id": job.id,
+            "source": job.source,
+            "source_type": job.source_type,
+            "company": job.company,
+            "company_id": company_id,
+            "title": job.title,
+            "location": job.location,
+            "url": job.url,
+            "description": job.description,
+            "is_remote": 1 if job.is_remote else 0,
+            "work_mode": job.work_mode or ("remote" if job.is_remote else "onsite"),
+            "job_type": job.job_type,
+            "experience_level": job.experience_level,
+            "department": job.department,
+            "posted_date": job.posted_date,
+            "first_seen_at": first_seen_at,
+            "last_seen_at": now,
+            "scraped_at": job.scraped_at,
+            "dedup_group_id": job.dedup_group_id,
+            "min_salary_inr": job.min_salary_inr,
+            "max_salary_inr": job.max_salary_inr,
+            "salary_currency": job.salary.currency if job.salary else None,
+            "salary_raw_text": job.salary.raw_text if job.salary else None,
+            "salary_min_amount": job.salary.min_amount if job.salary else None,
+            "salary_max_amount": job.salary.max_amount if job.salary else None,
+            "salary_period": job.salary.period if job.salary else None,
+            "skills": json.dumps(job.skills or []),
+            "min_yoe": job.min_yoe,
+            "max_yoe": job.max_yoe,
+            "visa_sponsored": None if job.visa_sponsored is None else (1 if job.visa_sponsored else 0),
+            "country": job.country,
+            "summary": job.summary or "",
+            "raw_metadata": json.dumps(job.raw_metadata or {}, sort_keys=True, default=str),
+        },
+    )
+
+
+def _jobs_payload_hash(jobs: List[JobListing]) -> str:
+    digest_jobs = []
+    for job in sorted(jobs, key=lambda item: item.id):
+        payload = asdict(job)
+        payload.pop("scraped_at", None)
+        payload.pop("status", None)
+        digest_jobs.append(payload)
+    digest_src = json.dumps(digest_jobs, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.blake2b(digest_src.encode("utf-8"), digest_size=16).hexdigest()
+
 
 class JobStore:
-    """Manages persisted JobListing state to detect newly opened and closed roles across syncs."""
+    """Persists the latest job snapshot and provides filtered search."""
 
     def __init__(self, db_path: Optional[Path] = None):
-        self.db_path = Path(db_path) if db_path else DEFAULT_JOBS_DB
+        self.db_path = Path(db_path) if db_path else _resolve_default_db()
         self.init_db()
 
     @contextlib.contextmanager
@@ -86,12 +193,18 @@ class JobStore:
                 dedup_group_id TEXT,
                 min_salary_inr INTEGER,
                 max_salary_inr INTEGER,
+                salary_currency TEXT,
+                salary_raw_text TEXT,
+                salary_min_amount REAL,
+                salary_max_amount REAL,
+                salary_period TEXT,
                 skills TEXT,
                 min_yoe INTEGER,
                 max_yoe INTEGER,
                 visa_sponsored INTEGER,
                 country TEXT,
-                summary TEXT
+                summary TEXT,
+                raw_metadata TEXT NOT NULL DEFAULT '{}'
             );
             """)
             # Migrate older jobs.db schemas missing newer columns
@@ -110,6 +223,12 @@ class JobStore:
                 "visa_sponsored": "ALTER TABLE jobs ADD COLUMN visa_sponsored INTEGER;",
                 "country": "ALTER TABLE jobs ADD COLUMN country TEXT;",
                 "summary": "ALTER TABLE jobs ADD COLUMN summary TEXT;",
+                "salary_currency": "ALTER TABLE jobs ADD COLUMN salary_currency TEXT;",
+                "salary_raw_text": "ALTER TABLE jobs ADD COLUMN salary_raw_text TEXT;",
+                "salary_min_amount": "ALTER TABLE jobs ADD COLUMN salary_min_amount REAL;",
+                "salary_max_amount": "ALTER TABLE jobs ADD COLUMN salary_max_amount REAL;",
+                "salary_period": "ALTER TABLE jobs ADD COLUMN salary_period TEXT;",
+                "raw_metadata": "ALTER TABLE jobs ADD COLUMN raw_metadata TEXT NOT NULL DEFAULT '{}';",
             }
             for col, ddl in migrations.items():
                 if col not in existing_cols:
@@ -165,7 +284,35 @@ class JobStore:
                 etag TEXT,
                 last_modified TEXT,
                 consecutive_failures INTEGER DEFAULT 0,
-                last_error TEXT
+                last_error TEXT,
+                last_duration_ms INTEGER,
+                last_jobs_count INTEGER,
+                last_success_at TEXT
+            );
+            """)
+            sync_state_cols = {
+                r["name"] for r in conn.execute("PRAGMA table_info(company_sync_state)").fetchall()
+            }
+            if "last_duration_ms" not in sync_state_cols:
+                conn.execute("ALTER TABLE company_sync_state ADD COLUMN last_duration_ms INTEGER;")
+            if "last_jobs_count" not in sync_state_cols:
+                conn.execute("ALTER TABLE company_sync_state ADD COLUMN last_jobs_count INTEGER;")
+            if "last_success_at" not in sync_state_cols:
+                conn.execute("ALTER TABLE company_sync_state ADD COLUMN last_success_at TEXT;")
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS latest_scan_state (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                scan_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                completed_at TEXT,
+                companies_targeted INTEGER NOT NULL DEFAULT 0,
+                companies_scanned INTEGER NOT NULL DEFAULT 0,
+                companies_failed INTEGER NOT NULL DEFAULT 0,
+                total_fetched INTEGER NOT NULL DEFAULT 0,
+                total_matched INTEGER NOT NULL DEFAULT 0,
+                snapshot_jobs INTEGER NOT NULL DEFAULT 0,
+                message TEXT
             );
             """)
 
@@ -192,6 +339,308 @@ class JobStore:
                 if job_cnt > 0:
                     conn.execute("INSERT INTO jobs_fts(jobs_fts) VALUES('rebuild');")
 
+    def start_latest_scan(self, scan_id: str, started_at: str, companies_targeted: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO latest_scan_state (
+                    singleton, scan_id, status, started_at, companies_targeted
+                ) VALUES (1, ?, 'running', ?, ?)
+                ON CONFLICT(singleton) DO UPDATE SET
+                    scan_id=excluded.scan_id,
+                    status='running',
+                    started_at=excluded.started_at,
+                    completed_at=NULL,
+                    companies_targeted=excluded.companies_targeted,
+                    companies_scanned=0,
+                    companies_failed=0,
+                    total_fetched=0,
+                    total_matched=0,
+                    snapshot_jobs=(SELECT COUNT(*) FROM jobs WHERE status='live'),
+                    message=NULL
+                """,
+                (scan_id, started_at, companies_targeted),
+            )
+
+    def finish_latest_scan(
+        self,
+        scan_id: str,
+        *,
+        status: str,
+        completed_at: str,
+        companies_scanned: int,
+        companies_failed: int,
+        total_fetched: int,
+        total_matched: int,
+        message: Optional[str] = None,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE latest_scan_state SET
+                    status=?,
+                    completed_at=?,
+                    companies_scanned=?,
+                    companies_failed=?,
+                    total_fetched=?,
+                    total_matched=?,
+                    snapshot_jobs=(SELECT COUNT(*) FROM jobs WHERE status='live'),
+                    message=?
+                WHERE singleton=1 AND scan_id=?
+                """,
+                (
+                    status, completed_at, companies_scanned, companies_failed,
+                    total_fetched, total_matched, (message or "")[:500] or None, scan_id,
+                ),
+            )
+
+    def replace_latest_scan(
+        self,
+        jobs_by_company: Dict[str, List[JobListing]],
+        *,
+        scan_id: Optional[str] = None,
+        started_at: Optional[str] = None,
+        completed_at: Optional[str] = None,
+        companies_targeted: Optional[int] = None,
+        companies_scanned: Optional[int] = None,
+        total_fetched: Optional[int] = None,
+        total_matched: Optional[int] = None,
+        sync_metadata: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> List[JobListing]:
+        """Atomically replace stored jobs with one complete scan snapshot."""
+        new_jobs: List[JobListing] = []
+        now = completed_at or datetime.now(timezone.utc).isoformat()
+        completed_at = now
+        started_at = started_at or now
+        scan_id = scan_id or str(uuid.uuid4())
+        flattened = [
+            (company_id, job)
+            for company_id, company_jobs in jobs_by_company.items()
+            for job in company_jobs
+        ]
+        companies_targeted = companies_targeted if companies_targeted is not None else len(jobs_by_company)
+        companies_scanned = companies_scanned if companies_scanned is not None else len(jobs_by_company)
+        total_fetched = total_fetched if total_fetched is not None else len(flattened)
+        total_matched = total_matched if total_matched is not None else len(flattened)
+        with self._connect() as conn:
+            previous = {
+                row["id"]: row["first_seen_at"]
+                for row in conn.execute("SELECT id, first_seen_at FROM jobs").fetchall()
+            }
+            seen_ids = set()
+            for _, job in flattened:
+                if job.id not in previous and job.id not in seen_ids:
+                    new_jobs.append(job)
+                seen_ids.add(job.id)
+
+            conn.execute("DELETE FROM jobs")
+            for company_id, job in flattened:
+                _upsert_job(conn, job, company_id, now, previous.get(job.id) or now)
+
+            for company_id, metadata in (sync_metadata or {}).items():
+                conn.execute(
+                    """
+                    INSERT INTO company_sync_state (
+                        company_id, last_synced_at, last_success_at, payload_hash, etag, last_modified,
+                        consecutive_failures, last_error, last_duration_ms, last_jobs_count
+                    ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
+                    ON CONFLICT(company_id) DO UPDATE SET
+                        last_synced_at=excluded.last_synced_at,
+                        last_success_at=excluded.last_success_at,
+                        payload_hash=COALESCE(excluded.payload_hash, company_sync_state.payload_hash),
+                        etag=COALESCE(excluded.etag, company_sync_state.etag),
+                        last_modified=COALESCE(excluded.last_modified, company_sync_state.last_modified),
+                        consecutive_failures=0,
+                        last_error=NULL,
+                        last_duration_ms=COALESCE(excluded.last_duration_ms, company_sync_state.last_duration_ms),
+                        last_jobs_count=COALESCE(excluded.last_jobs_count, company_sync_state.last_jobs_count)
+                    """,
+                    (
+                        company_id,
+                        now,
+                        now,
+                        metadata.get("payload_hash"),
+                        metadata.get("etag"),
+                        metadata.get("last_modified"),
+                        metadata.get("duration_ms"),
+                        metadata.get("jobs_count"),
+                    ),
+                )
+
+            conn.execute(
+                """
+                INSERT INTO latest_scan_state (
+                    singleton, scan_id, status, started_at, completed_at,
+                    companies_targeted, companies_scanned, companies_failed,
+                    total_fetched, total_matched, snapshot_jobs, message
+                ) VALUES (1, ?, 'committed', ?, ?, ?, ?, 0, ?, ?, ?, NULL)
+                ON CONFLICT(singleton) DO UPDATE SET
+                    scan_id=excluded.scan_id,
+                    status='committed',
+                    started_at=excluded.started_at,
+                    completed_at=excluded.completed_at,
+                    companies_targeted=excluded.companies_targeted,
+                    companies_scanned=excluded.companies_scanned,
+                    companies_failed=0,
+                    total_fetched=excluded.total_fetched,
+                    total_matched=excluded.total_matched,
+                    snapshot_jobs=excluded.snapshot_jobs,
+                    message=NULL
+                """,
+                (
+                    scan_id, started_at, completed_at, companies_targeted,
+                    companies_scanned, total_fetched, total_matched, len(seen_ids),
+                ),
+            )
+        return new_jobs
+
+    def get_latest_scan(self) -> Optional[Dict[str, Any]]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM latest_scan_state WHERE singleton=1").fetchone()
+            result = dict(row) if row else None
+            if result:
+                result.pop("message", None)
+            return result
+
+    def get_sync_states(self) -> Dict[str, Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT company_id, last_synced_at, last_success_at, consecutive_failures,
+                       last_duration_ms, last_jobs_count
+                FROM company_sync_state
+                """
+            ).fetchall()
+            return {row["company_id"]: dict(row) for row in rows}
+
+    def snapshot_source_metrics(self) -> Dict[str, Dict[str, int]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT source, COUNT(*) AS jobs,
+                       SUM(CASE WHEN description IS NOT NULL AND TRIM(description) != '' THEN 1 ELSE 0 END) AS descriptions,
+                       SUM(CASE WHEN posted_date IS NOT NULL AND TRIM(posted_date) != '' THEN 1 ELSE 0 END) AS posted_dates
+                FROM jobs
+                WHERE status='live'
+                GROUP BY source
+                """
+            ).fetchall()
+            return {
+                row["source"]: {
+                    "jobs": int(row["jobs"] or 0),
+                    "descriptions": int(row["descriptions"] or 0),
+                    "posted_dates": int(row["posted_dates"] or 0),
+                }
+                for row in rows
+            }
+
+    def snapshot_companies(self, limit: int = 20) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT company, COALESCE(company_id, LOWER(company)) AS company_id,
+                       COUNT(*) AS live_jobs
+                FROM jobs
+                WHERE status='live'
+                GROUP BY company_id, company
+                ORDER BY live_jobs DESC, company COLLATE NOCASE
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def company_has_jobs(self, company_id: str) -> bool:
+        with self._connect() as conn:
+            return bool(
+                conn.execute(
+                    "SELECT 1 FROM jobs WHERE company_id=? AND status='live' LIMIT 1",
+                    (company_id,),
+                ).fetchone()
+            )
+
+    def count_jobs_for_companies(self, company_ids: List[str]) -> int:
+        if not company_ids:
+            return 0
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS count FROM jobs
+                WHERE status='live'
+                  AND LOWER(COALESCE(company_id, '')) IN (SELECT LOWER(value) FROM json_each(?))
+                """,
+                (json.dumps(company_ids),),
+            ).fetchone()
+            return int(row["count"] or 0)
+
+    def get_company_job_listings(self, company_id: str) -> List[JobListing]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM jobs WHERE company_id=? AND status='live' ORDER BY id",
+                (company_id,),
+            ).fetchall()
+        jobs: List[JobListing] = []
+        for row in rows:
+            item = dict(row)
+            try:
+                skills = json.loads(item.get("skills") or "[]")
+            except (TypeError, ValueError):
+                skills = []
+            try:
+                metadata = json.loads(item.get("raw_metadata") or "{}")
+            except (TypeError, ValueError):
+                metadata = {}
+            currency = item.get("salary_currency") or "INR"
+            salary = None
+            if (
+                item.get("min_salary_inr") is not None
+                or item.get("max_salary_inr") is not None
+                or item.get("salary_raw_text")
+                or item.get("salary_min_amount") is not None
+                or item.get("salary_max_amount") is not None
+            ):
+                salary = SalaryRange(
+                    min_inr=item.get("min_salary_inr"),
+                    max_inr=item.get("max_salary_inr"),
+                    currency=currency,
+                    raw_text=item.get("salary_raw_text"),
+                    min_amount=item.get("salary_min_amount"),
+                    max_amount=item.get("salary_max_amount"),
+                    period=item.get("salary_period") or "annual",
+                )
+            jobs.append(
+                JobListing(
+                    id=item["id"],
+                    source=item["source"],
+                    source_type=item.get("source_type") or "ats",
+                    company=item["company"],
+                    title=item["title"],
+                    location=item.get("location") or "",
+                    url=item["url"],
+                    description=item.get("description") or "",
+                    is_remote=bool(item.get("is_remote")),
+                    work_mode=item.get("work_mode") or "",
+                    job_type=item.get("job_type") or "fulltime",
+                    experience_level=item.get("experience_level") or "",
+                    salary=salary,
+                    min_salary_inr=item.get("min_salary_inr"),
+                    max_salary_inr=item.get("max_salary_inr"),
+                    department=item.get("department"),
+                    posted_date=item.get("posted_date"),
+                    scraped_at=item.get("scraped_at") or datetime.now(timezone.utc).isoformat(),
+                    status=item.get("status") or "live",
+                    dedup_group_id=item.get("dedup_group_id"),
+                    skills=skills if isinstance(skills, list) else [],
+                    min_yoe=item.get("min_yoe"),
+                    max_yoe=item.get("max_yoe"),
+                    visa_sponsored=None if item.get("visa_sponsored") is None else bool(item["visa_sponsored"]),
+                    country=item.get("country"),
+                    summary=item.get("summary") or "",
+                    raw_metadata=metadata if isinstance(metadata, dict) else {},
+                )
+            )
+        return jobs
+
     def get_sync_state(self, company_id: str) -> Optional[Dict[str, Any]]:
         with self._connect() as conn:
             row = conn.execute(
@@ -209,35 +658,44 @@ class JobStore:
         last_modified: Optional[str] = None,
         failed: bool = False,
         error: Optional[str] = None,
+        duration_ms: Optional[int] = None,
+        jobs_count: Optional[int] = None,
     ) -> None:
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
             if failed:
                 conn.execute(
                     """
-                    INSERT INTO company_sync_state (company_id, last_synced_at, consecutive_failures, last_error)
-                    VALUES (?, ?, 1, ?)
+                    INSERT INTO company_sync_state (
+                        company_id, last_synced_at, consecutive_failures, last_error, last_duration_ms
+                    ) VALUES (?, ?, 1, ?, ?)
                     ON CONFLICT(company_id) DO UPDATE SET
                         last_synced_at = excluded.last_synced_at,
                         consecutive_failures = company_sync_state.consecutive_failures + 1,
-                        last_error = excluded.last_error
+                        last_error = excluded.last_error,
+                        last_duration_ms = COALESCE(excluded.last_duration_ms, company_sync_state.last_duration_ms)
                     """,
-                    (company_id, now, (error or "")[:500]),
+                    (company_id, now, (error or "")[:500], duration_ms),
                 )
             else:
                 conn.execute(
                     """
-                    INSERT INTO company_sync_state (company_id, last_synced_at, payload_hash, etag, last_modified, consecutive_failures, last_error)
-                    VALUES (?, ?, ?, ?, ?, 0, NULL)
+                    INSERT INTO company_sync_state (
+                        company_id, last_synced_at, last_success_at, payload_hash, etag, last_modified,
+                        consecutive_failures, last_error, last_duration_ms, last_jobs_count
+                    ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
                     ON CONFLICT(company_id) DO UPDATE SET
                         last_synced_at = excluded.last_synced_at,
+                        last_success_at = excluded.last_success_at,
                         payload_hash = COALESCE(excluded.payload_hash, company_sync_state.payload_hash),
                         etag = COALESCE(excluded.etag, company_sync_state.etag),
                         last_modified = COALESCE(excluded.last_modified, company_sync_state.last_modified),
                         consecutive_failures = 0,
-                        last_error = NULL
+                        last_error = NULL,
+                        last_duration_ms = COALESCE(excluded.last_duration_ms, company_sync_state.last_duration_ms),
+                        last_jobs_count = COALESCE(excluded.last_jobs_count, company_sync_state.last_jobs_count)
                     """,
-                    (company_id, now, payload_hash, etag, last_modified),
+                    (company_id, now, now, payload_hash, etag, last_modified, duration_ms, jobs_count),
                 )
 
     def should_skip_sync(self, company_id: str, freshness_ttl_seconds: Optional[int] = None) -> bool:
@@ -252,7 +710,8 @@ class JobStore:
         age = (datetime.now(timezone.utc) - last_dt).total_seconds()
         failures = int(st.get("consecutive_failures") or 0)
         if failures >= 3:
-            backoff = min(86400, 300 * (2 ** min(failures - 3, 6)))
+            # Exponential backoff up to 7 days so dead 404/410 boards stop wasting sync budget
+            backoff = min(604800, 300 * (2 ** min(failures - 3, 12)))
             if age < backoff:
                 return True
         if freshness_ttl_seconds is not None and age < freshness_ttl_seconds:
@@ -268,8 +727,7 @@ class JobStore:
         new_jobs: List[JobListing] = []
         current_ids = {j.id for j in jobs}
 
-        digest_src = "|".join(sorted(f"{j.id}:{j.title}:{j.location}:{len(j.description)}" for j in jobs))
-        payload_hash = hashlib.blake2b(digest_src.encode("utf-8"), digest_size=16).hexdigest()
+        payload_hash = _jobs_payload_hash(jobs)
 
         with self._connect() as conn:
             state_row = conn.execute(
@@ -277,16 +735,16 @@ class JobStore:
                 (company_id,),
             ).fetchone()
             existing_rows = conn.execute(
-                "SELECT id, status FROM jobs WHERE company_id = ?",
+                "SELECT id, status, first_seen_at FROM jobs WHERE company_id = ?",
                 (company_id,),
             ).fetchall()
-            existing_map = {r["id"]: r["status"] for r in existing_rows}
+            existing_map = {r["id"]: (r["status"], r["first_seen_at"]) for r in existing_rows}
 
             if (
                 state_row
                 and state_row["payload_hash"] == payload_hash
                 and set(existing_map.keys()) == current_ids
-                and all(st == "live" for st in existing_map.values())
+                and all(status == "live" for status, _ in existing_map.values())
             ):
                 conn.execute(
                     "UPDATE jobs SET last_seen_at = ? WHERE company_id = ? AND status = 'live'",
@@ -299,84 +757,17 @@ class JobStore:
                 return [], 0
 
             for job in jobs:
-                is_new = job.id not in existing_map or existing_map.get(job.id) == "closed"
+                previous = existing_map.get(job.id)
+                is_new = previous is None or previous[0] == "closed"
                 if is_new:
                     new_jobs.append(job)
-
-                conn.execute(
-                    """
-                    INSERT INTO jobs (
-                        id, source, source_type, company, company_id, title, location, url,
-                        description, is_remote, work_mode, job_type, experience_level, department,
-                        posted_date, first_seen_at, last_seen_at, scraped_at, status,
-                        dedup_group_id, min_salary_inr, max_salary_inr,
-                        skills, min_yoe, max_yoe, visa_sponsored, country, summary
-                    ) VALUES (
-                        :id, :source, :source_type, :company, :company_id, :title, :location, :url,
-                        :description, :is_remote, :work_mode, :job_type, :experience_level, :department,
-                        :posted_date, :first_seen_at, :last_seen_at, :scraped_at, 'live',
-                        :dedup_group_id, :min_salary_inr, :max_salary_inr,
-                        :skills, :min_yoe, :max_yoe, :visa_sponsored, :country, :summary
-                    ) ON CONFLICT(id) DO UPDATE SET
-                        title=excluded.title,
-                        location=excluded.location,
-                        url=excluded.url,
-                        description=excluded.description,
-                        is_remote=excluded.is_remote,
-                        work_mode=excluded.work_mode,
-                        job_type=excluded.job_type,
-                        experience_level=excluded.experience_level,
-                        department=excluded.department,
-                        posted_date=COALESCE(excluded.posted_date, jobs.posted_date),
-                        first_seen_at=CASE WHEN jobs.status = 'closed' THEN excluded.first_seen_at ELSE jobs.first_seen_at END,
-                        last_seen_at=excluded.last_seen_at,
-                        scraped_at=excluded.scraped_at,
-                        status='live',
-                        dedup_group_id=COALESCE(excluded.dedup_group_id, jobs.dedup_group_id),
-                        min_salary_inr=COALESCE(excluded.min_salary_inr, jobs.min_salary_inr),
-                        max_salary_inr=COALESCE(excluded.max_salary_inr, jobs.max_salary_inr),
-                        skills=excluded.skills,
-                        min_yoe=COALESCE(excluded.min_yoe, jobs.min_yoe),
-                        max_yoe=COALESCE(excluded.max_yoe, jobs.max_yoe),
-                        visa_sponsored=COALESCE(excluded.visa_sponsored, jobs.visa_sponsored),
-                        country=COALESCE(excluded.country, jobs.country),
-                        summary=COALESCE(NULLIF(excluded.summary, ''), jobs.summary);
-                    """,
-                    {
-                        "id": job.id,
-                        "source": job.source,
-                        "source_type": job.source_type,
-                        "company": job.company,
-                        "company_id": company_id,
-                        "title": job.title,
-                        "location": job.location,
-                        "url": job.url,
-                        "description": job.description,
-                        "is_remote": 1 if job.is_remote else 0,
-                        "work_mode": job.work_mode or ("remote" if job.is_remote else "onsite"),
-                        "job_type": job.job_type,
-                        "experience_level": job.experience_level,
-                        "department": job.department,
-                        "posted_date": job.posted_date,
-                        "first_seen_at": now,
-                        "last_seen_at": now,
-                        "scraped_at": job.scraped_at,
-                        "dedup_group_id": job.dedup_group_id,
-                        "min_salary_inr": job.min_salary_inr,
-                        "max_salary_inr": job.max_salary_inr,
-                        "skills": json.dumps(job.skills or []),
-                        "min_yoe": job.min_yoe,
-                        "max_yoe": job.max_yoe,
-                        "visa_sponsored": None if job.visa_sponsored is None else (1 if job.visa_sponsored else 0),
-                        "country": job.country,
-                        "summary": job.summary or "",
-                    },
-                )
+                first_seen_at = now if previous is None or previous[0] == "closed" else previous[1] or now
+                _upsert_job(conn, job, company_id, now, first_seen_at)
 
             # Mark missing previously-live jobs as closed
             closed_ids = [
-                jid for jid, st in existing_map.items()
-                if st == "live" and jid not in current_ids
+                jid for jid, (status, _) in existing_map.items()
+                if status == "live" and jid not in current_ids
             ]
             if closed_ids:
                 placeholders = ",".join("?" for _ in closed_ids)
@@ -387,15 +778,19 @@ class JobStore:
 
             conn.execute(
                 """
-                INSERT INTO company_sync_state (company_id, last_synced_at, payload_hash, consecutive_failures, last_error)
-                VALUES (?, ?, ?, 0, NULL)
+                INSERT INTO company_sync_state (
+                    company_id, last_synced_at, last_success_at, payload_hash,
+                    consecutive_failures, last_error, last_jobs_count
+                ) VALUES (?, ?, ?, ?, 0, NULL, ?)
                 ON CONFLICT(company_id) DO UPDATE SET
                     last_synced_at = excluded.last_synced_at,
+                    last_success_at = excluded.last_success_at,
                     payload_hash = excluded.payload_hash,
                     consecutive_failures = 0,
-                    last_error = NULL
+                    last_error = NULL,
+                    last_jobs_count = excluded.last_jobs_count
                 """,
-                (company_id, now, payload_hash),
+                (company_id, now, now, payload_hash, len(jobs)),
             )
 
         return new_jobs, len(closed_ids)
@@ -410,6 +805,7 @@ class JobStore:
         matching_company_ids: Optional[List[str]] = None,
         collapse_duplicates: bool = False,
         include_snippets: bool = False,
+        include_undated: bool = True,
     ) -> List[Dict[str, Any]]:
         """Query persisted jobs with FTS5 BM25 ranking and parameterized SQL filters."""
         placeholders = ",".join("?" for _ in VALID_ATS_SOURCES)
@@ -569,9 +965,14 @@ class JobStore:
                 job_filter.posted_within_days or job_filter.max_age_days,
             )
             if cutoff:
-                clauses.append(
-                    "(j.posted_date IS NULL OR (LENGTH(j.posted_date) = 10 AND j.posted_date >= ?) OR (LENGTH(j.posted_date) > 10 AND j.posted_date >= ?))"
-                )
+                if include_undated:
+                    clauses.append(
+                        "(j.posted_date IS NULL OR (LENGTH(j.posted_date) = 10 AND j.posted_date >= ?) OR (LENGTH(j.posted_date) > 10 AND j.posted_date >= ?))"
+                    )
+                else:
+                    clauses.append(
+                        "(j.posted_date IS NOT NULL AND ((LENGTH(j.posted_date) = 10 AND j.posted_date >= ?) OR (LENGTH(j.posted_date) > 10 AND j.posted_date >= ?)))"
+                    )
                 params.extend([cutoff[:10], cutoff])
 
         where_sql = " AND ".join(clauses)
@@ -626,6 +1027,11 @@ class JobStore:
                         d["skills"] = json.loads(d["skills"])
                     except Exception:
                         d["skills"] = []
+                if isinstance(d.get("raw_metadata"), str):
+                    try:
+                        d["raw_metadata"] = json.loads(d["raw_metadata"])
+                    except Exception:
+                        d["raw_metadata"] = {}
                 if d.get("visa_sponsored") is not None:
                     d["visa_sponsored"] = bool(d["visa_sponsored"])
                 first_seen = d.get("first_seen_at") or d.get("scraped_at")
@@ -724,6 +1130,11 @@ class JobStore:
                     d["skills"] = json.loads(d["skills"])
                 except Exception:
                     d["skills"] = []
+            if isinstance(d.get("raw_metadata"), str):
+                try:
+                    d["raw_metadata"] = json.loads(d["raw_metadata"])
+                except Exception:
+                    d["raw_metadata"] = {}
             return d
 
     def update_job_description(

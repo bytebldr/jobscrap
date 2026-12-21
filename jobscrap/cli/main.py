@@ -2,8 +2,11 @@
 
 import argparse
 import json
+import os
 import sys
+import tempfile
 import time
+from pathlib import Path
 from jobscrap import CompanyCatalog, CompanyResolver, JobFilter, JobScraper
 from jobscrap.core.models import split_query_terms
 
@@ -47,7 +50,7 @@ def _add_filter_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--location", "-l", help="Comma-separated locations (e.g. 'Bengaluru,Remote')")
     parser.add_argument("--company", "-c", help="Comma-separated company names/domains to scope sync")
     parser.add_argument("--industry", help="Filter companies by industry substring (e.g. 'FinTech')")
-    parser.add_argument("--tier", type=int, help="Filter companies by tier (e.g. 1)")
+    parser.add_argument("--tier", type=str, help="Filter companies by tier: '1', '2', '3', or comma-separated '1,2'")
     parser.add_argument("--ats", help="Filter companies by ATS engine (greenhouse, lever, ashby, smartrecruiters, workday)")
     parser.add_argument("--remote", action="store_true", help="Only remote openings")
     parser.add_argument("--work-mode", choices=["remote", "hybrid", "onsite"], help="Filter by work mode")
@@ -93,7 +96,7 @@ def main():
     cmd_search.add_argument("--location", "-l", help="Filter by location (e.g. 'Bengaluru', 'Remote')")
     cmd_search.add_argument("--company", "-c", help="Comma-separated company names/domains")
     cmd_search.add_argument("--industry", help="Filter companies by industry")
-    cmd_search.add_argument("--tier", type=int, help="Filter companies by tier")
+    cmd_search.add_argument("--tier", type=str, help="Filter companies by tier: '1', '2', '3', or comma-separated '1,2'")
     cmd_search.add_argument("--ats", help="Filter companies by ATS engine")
     cmd_search.add_argument("--remote", action="store_true", help="Only remote openings")
     cmd_search.add_argument("--work-mode", choices=["remote", "hybrid", "onsite"], help="Filter by work mode")
@@ -105,7 +108,7 @@ def main():
     cmd_search.add_argument("--json", action="store_true", help="Output raw JSON array")
 
     # Command: sync
-    cmd_sync = subparsers.add_parser("sync", help="Incrementally sync companies, store state, and report new matching jobs")
+    cmd_sync = subparsers.add_parser("sync", help="Scan companies and update the latest job snapshot")
     _add_filter_args(cmd_sync)
     cmd_sync.add_argument("--only-new", action="store_true", help="Show only newly discovered jobs since previous sync")
     cmd_sync.add_argument("--concurrency", type=int, default=16, help="Parallel fetch concurrency")
@@ -130,17 +133,138 @@ def main():
     cmd_serve.add_argument("--reload", action="store_true", help="Enable auto-reload for development")
     cmd_serve.add_argument("--db", help="Custom SQLite path for jobs.db (sets JOBSCRAP_DB_PATH)")
     cmd_serve.add_argument("--sync-tier", type=int, choices=[1, 2, 3], help="Run an initial sync for this tier before serving")
+    cmd_serve.add_argument("--no-auto-sync", action="store_true", help="Disable built-in background Tier 1 auto-sync")
+    cmd_serve.add_argument("--auto-sync-interval-hours", type=float, default=6.0, help="Background auto-sync interval in hours (default: 6)")
+
+    # Command: sources
+    cmd_sources = subparsers.add_parser("sources", help="Report measured ATS source health and snapshot completeness")
+    cmd_sources.add_argument("--json", action="store_true", help="Output raw JSON")
+
+    # Command: demo
+    cmd_demo = subparsers.add_parser("demo", help="Run the API locally with temporary offline sample jobs")
+    cmd_demo.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    cmd_demo.add_argument("--port", type=int, default=8000, help="Bind port (default: 8000)")
+
+    # Command: doctor (diagnostics & security check)
+    subparsers.add_parser("doctor", help="Check installation health, catalog sync, DB completeness, and security settings")
+
+    # Command: backfill (lazy description enrichment for existing jobs)
+    cmd_backfill = subparsers.add_parser("backfill", help="Backfill missing job descriptions for stored live jobs")
+    cmd_backfill.add_argument("--limit", "-n", type=int, default=200, help="Maximum missing-description jobs to backfill")
 
     args = parser.parse_args()
     if not args.command:
         parser.print_help()
         sys.exit(0)
 
+    if args.command == "doctor":
+        from jobscrap.storage.store import JobStore
+
+        print("JobScrap Doctor Report")
+        print("=" * 48)
+        print(f"Python:   {sys.version.split()[0]}")
+        for pkg in ("curl_cffi", "pydantic", "fastapi", "uvicorn"):
+            try:
+                __import__(pkg)
+                print(f"Dep {pkg:10s}: OK")
+            except ImportError:
+                print(f"Dep {pkg:10s}: MISSING")
+        cat = CompanyCatalog()
+        st = JobStore()
+        stats = st.stats()
+        print(f"Catalog:  {len(cat):,} companies")
+        print(f"Jobs DB:  {stats['live_jobs']:,} live / {stats['total_jobs']:,} total ({stats['closed_jobs']:,} closed)")
+        with st._connect() as conn:
+            live = max(stats["live_jobs"], 1)
+            for label, cond in (
+                ("Missing posted_date", "posted_date IS NULL OR posted_date = ''"),
+                ("Missing description", "description IS NULL OR description = ''"),
+                ("Missing YoE", "min_yoe IS NULL AND max_yoe IS NULL"),
+                ("Missing salary", "min_salary_inr IS NULL AND max_salary_inr IS NULL"),
+            ):
+                cnt = conn.execute(f"SELECT COUNT(*) AS c FROM jobs WHERE status='live' AND ({cond})").fetchone()["c"]
+                print(f"  {label:20s}: {cnt:,} ({cnt * 100 / live:.1f}%)")
+        if not os.getenv("JOBSCRAP_API_KEY"):
+            print("Security WARNING: JOBSCRAP_API_KEY is unset (fine for 127.0.0.1, required for public hosting).")
+        else:
+            print("Security API Key: configured")
+        cors = os.getenv("JOBSCRAP_CORS_ORIGINS", "*")
+        if cors.strip() == "*":
+            print("Security WARNING: JOBSCRAP_CORS_ORIGINS is '*' (restrict to your frontend URL in production).")
+        return
+
+    if args.command == "sources":
+        from jobscrap.diagnostics import build_source_health
+        from jobscrap.storage.store import JobStore
+
+        report = build_source_health(CompanyCatalog(), JobStore())
+        if args.json:
+            print(json.dumps(report, indent=2))
+            return
+        print("JobScrap Source Health")
+        print("=" * 72)
+        print(f"Catalog companies: {report['catalog_companies']:,}")
+        scan = report.get("latest_scan")
+        print(f"Latest scan: {scan['status'] if scan else 'not run'}")
+        print(f"{'ENGINE':18s} {'HEALTH':14s} {'CHECKED':>9s} {'FAILED':>8s} {'JOBS':>8s} {'AVG MS':>8s}")
+        for engine, data in report["engines"].items():
+            avg_ms = data["average_duration_ms"]
+            print(
+                f"{engine:18s} {data['status']:14s} "
+                f"{data['checked_companies']:>4d}/{data['companies']:<4d} "
+                f"{data['companies_with_failures']:>8d} {data['snapshot_jobs']:>8d} "
+                f"{avg_ms if avg_ms is not None else '-':>8}"
+            )
+        return
+
+    if args.command == "demo":
+        try:
+            import uvicorn
+        except ImportError:
+            print('FastAPI/Uvicorn not installed. Run: pip install "jobscrap[api]"', file=sys.stderr)
+            sys.exit(1)
+        from jobscrap.demo import demo_jobs
+        from jobscrap.storage.store import JobStore
+
+        with tempfile.TemporaryDirectory(prefix="jobscrap-demo-") as tmpdir:
+            db_path = Path(tmpdir) / "demo.db"
+            JobStore(db_path=db_path).replace_latest_scan(demo_jobs())
+            os.environ["JOBSCRAP_DB_PATH"] = str(db_path)
+            print(f"Starting offline demo at http://{args.host}:{args.port}")
+            print("Try /docs, /sources/health, or /search?query=Python")
+            uvicorn.run("api:app", host=args.host, port=args.port)
+        return
+
+    if args.command == "backfill":
+        import asyncio
+        from jobscrap.storage.store import JobStore
+
+        st = JobStore()
+        sc = JobScraper(store=st)
+        with st._connect() as conn:
+            rows = conn.execute(
+                "SELECT id FROM jobs WHERE status='live' AND (description IS NULL OR description = '') LIMIT ?",
+                (args.limit,),
+            ).fetchall()
+        ids = [r["id"] for r in rows]
+        if not ids:
+            print("No live jobs missing descriptions.")
+            return
+        print(f"Backfilling descriptions for {len(ids)} jobs...")
+        updated = asyncio.run(sc.backfill_descriptions_async(ids))
+        print(f"Done. Backfilled {updated} job(s).")
+        return
+
     if args.command == "serve":
-        import os
+        import threading
 
         if args.db:
             os.environ["JOBSCRAP_DB_PATH"] = args.db
+        if args.host == "0.0.0.0" and not os.getenv("JOBSCRAP_API_KEY"):
+            print(
+                "WARNING: Binding to 0.0.0.0 without JOBSCRAP_API_KEY exposes write/live endpoints!",
+                file=sys.stderr,
+            )
         if args.sync_tier:
             print(f"Running initial Tier {args.sync_tier} sync before starting API...")
             res = JobScraper().sync_jobs(job_filter=JobFilter(tier=args.sync_tier), persist=True)
@@ -153,6 +277,20 @@ def main():
                 file=sys.stderr,
             )
             sys.exit(1)
+        if not args.no_auto_sync:
+            interval_h = max(0.25, args.auto_sync_interval_hours)
+            def _bg_auto_sync():
+                try:
+                    JobScraper().run_daemon_sync(
+                        job_filter=JobFilter(tier=1),
+                        interval_hours=interval_h,
+                        concurrency=8,
+                    )
+                except Exception as exc:
+                    print(f"[auto-sync] stopped: {exc}", file=sys.stderr)
+            t = threading.Thread(target=_bg_auto_sync, name="jobscrap-auto-sync", daemon=True)
+            t.start()
+            print(f"Auto-sync enabled: Tier 1 background refresh every {interval_h}h (disable with --no-auto-sync).")
         print(f"Starting JobScrap backend at http://{args.host}:{args.port} (docs: /docs)")
         uvicorn.run("api:app", host=args.host, port=args.port, reload=args.reload)
         return

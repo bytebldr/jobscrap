@@ -46,14 +46,17 @@ Pick the simplest option that fits the user's stack:
   from jobscrap import JobScraper, JobFilter
   scraper = JobScraper()
   res = scraper.sync_jobs(job_filter=JobFilter(tier=1), persist=True)
-  print(res.companies_scanned, len(res.new_jobs))
+  print(res.companies_scanned, res.total_matched, res.snapshot_status)
   ```
+- **Retention**: The database contains only the latest successfully completed job scan, not job history. Successful scans replace all prior job rows atomically. Partial, targetless, suspiciously empty, or failed-to-persist scans preserve the previous snapshot. Company catalog, watches, and minimal sync/cache metadata are retained. Background periodic Tier 1 scans are enabled by default in `jobscrap serve` (disable with `--no-auto-sync`).
+- **Try it offline**: `jobscrap demo` starts the API with temporary sample data. `jobscrap sources` or `GET /sources/health` reports measured source health and snapshot completeness; it does not guarantee every ATS is currently available.
 
 ## 3. REST API Endpoints
 
 | Method | Path | Purpose | Auth |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/health` | Health check, version, catalog size, DB job counts | Public |
+| `GET` | `/sources/health` | Measured ATS health and latest snapshot completeness | Public |
 | `GET` | `/stats` | Catalog breakdown by ATS engine, industry, and tier | Public |
 | `GET` | `/filters` | **Live UI facets**: `role_categories` (11 categories + 39 sub-roles), `role_presets`, `filter_options` (`date_ranges`, `experience_levels`, `work_modes`, `job_types`, `company_tiers`), `canonical_industries`, `catalog_ats_engines`, `catalog_tiers`, `portal_types`, top `locations` | Public |
 | `GET` | `/geo` | Detect user location (CDN/proxy headers or cached IP lookup) | Public |

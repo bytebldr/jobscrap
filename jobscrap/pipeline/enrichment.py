@@ -72,6 +72,17 @@ _COUNTRY_PATTERNS: List[Tuple[str, Tuple[str, ...]]] = [
     ("Singapore", ("singapore",)),
     ("Australia", ("australia", "sydney", "melbourne")),
     ("UAE", ("uae", "dubai", "abu dhabi")),
+    ("France", ("france", "paris", "lyon", "marseille")),
+    ("Netherlands", ("netherlands", "amsterdam", "rotterdam", "eindhoven")),
+    ("Ireland", ("ireland", "dublin", "cork")),
+    ("Japan", ("japan", "tokyo", "osaka", "kyoto")),
+    ("China", ("china", "beijing", "shanghai", "shenzhen")),
+    ("South Korea", ("south korea", "seoul", "busan")),
+    ("Switzerland", ("switzerland", "zurich", "geneva")),
+    ("Sweden", ("sweden", "stockholm", "gothenburg")),
+    ("Poland", ("poland", "warsaw", "krakow", "wroclaw")),
+    ("Brazil", ("brazil", "sao paulo", "rio de janeiro")),
+    ("Mexico", ("mexico", "mexico city", "cdmx")),
 ]
 
 
@@ -106,13 +117,19 @@ def extract_yoe(title: str, description: str = "", job_type: str = "fulltime") -
         if lo <= 25:
             return lo, None
 
+    upto_m = re.search(r"\bup\s+to\s+(\d{1,2})\s*(?:years?|yrs?)\b", combined)
+    if upto_m:
+        hi = int(upto_m.group(1))
+        if 0 < hi <= 25:
+            return 0, hi
+
     single_m = re.search(r"\b(?:minimum|at least|min\.?)?\s*(\d{1,2})\s*(?:years?|yrs?)\s+(?:of\s+)?experience\b", combined)
     if single_m:
         lo = int(single_m.group(1))
         if lo <= 25:
             return lo, None
 
-    if re.search(r"\b(fresher|entry[\s-]level|no prior experience)\b", desc_l):
+    if re.search(r"\b(fresher|freshers\s+welcome|entry[\s-]level|no prior experience|0\s*[-–to]+\s*1\s*(?:yr|yrs|year|years))\b", desc_l):
         return 0, 1
 
     return None, None

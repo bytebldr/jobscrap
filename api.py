@@ -2,12 +2,16 @@
 
 import asyncio
 import csv
+import hmac
 import io
 import ipaddress
 import os
 import threading
+import time
+from collections import defaultdict, deque
 from dataclasses import fields
 from typing import Any, Optional
+from urllib.parse import urlparse
 from fastapi import BackgroundTasks, Body, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
@@ -27,6 +31,7 @@ from jobscrap.core.models import (
 )
 from jobscrap.core.session import is_safe_url
 from jobscrap.core.taxonomy import CANONICAL_INDUSTRIES, normalize_industry
+from jobscrap.diagnostics import build_source_health
 from jobscrap.pipeline.enrichment import extract_skills, extract_yoe, score_job_match
 from jobscrap.pipeline.nl_search import parse_nl_query
 from jobscrap.scraper import JobScraper
@@ -54,11 +59,49 @@ scraper = JobScraper(catalog=catalog, store=store)
 _SYNC_LOCK = threading.Lock()
 _SYNC_ACTIVE = False
 _GEO_CACHE: dict = {}
+_RATE_BUCKETS: dict = defaultdict(deque)
+_RATE_LOCK = threading.Lock()
+
+
+def _mask_webhook_url(url: str) -> str:
+    """Redact webhook path/token so secrets are never exposed via GET /watches or logs."""
+    try:
+        parsed = urlparse(url)
+        tail = url[-4:] if len(url) >= 4 else ""
+        return f"{parsed.scheme}://{parsed.netloc}/***{tail}"
+    except Exception:
+        return "***"
+
+
+@app.middleware("http")
+async def _security_and_rate_limit_middleware(request: Request, call_next):
+    is_write_or_live = (
+        request.method in ("POST", "PUT", "DELETE", "PATCH")
+        or request.query_params.get("live", "").lower() == "true"
+    )
+    default_limit = 30 if is_write_or_live else 120
+    limit_per_min = int(os.getenv("JOBSCRAP_RATE_LIMIT_PER_MIN", str(default_limit)) or default_limit)
+    if limit_per_min > 0:
+        client_ip = request.client.host if request.client else "unknown"
+        bucket_key = (client_ip, "w" if is_write_or_live else "r")
+        now = time.monotonic()
+        with _RATE_LOCK:
+            q = _RATE_BUCKETS[bucket_key]
+            while q and now - q[0] > 60.0:
+                q.popleft()
+            if len(q) >= limit_per_min:
+                return JSONResponse(status_code=429, content={"detail": "Rate limit exceeded. Try again shortly."})
+            q.append(now)
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    return response
 
 
 def _require_api_key(x_api_key: Optional[str]) -> None:
     expected = os.getenv("JOBSCRAP_API_KEY")
-    if expected and x_api_key != expected:
+    if expected and not hmac.compare_digest(x_api_key or "", expected):
         raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
 
 
@@ -99,7 +142,15 @@ def health():
         "version": __version__,
         "catalog_size": len(catalog),
         "stored_jobs": store.stats(),
+        "latest_scan": store.get_latest_scan(),
+        "job_data_policy": "latest_scan_snapshot",
     }
+
+
+@app.get("/sources/health")
+def get_source_health():
+    """Return measured ATS coverage, recent health, and latest-snapshot completeness."""
+    return build_source_health(catalog, store)
 
 
 @app.get("/stats")
@@ -233,8 +284,9 @@ def search_companies(
 
 
 @app.get("/companies/{target}/jobs")
-async def get_company_jobs(target: str):
+async def get_company_jobs(target: str, x_api_key: Optional[str] = Header(None)):
     """Fetch live primary job postings directly from a company's official career portal."""
+    _require_api_key(x_api_key)
     try:
         jobs = await scraper.get_company_jobs_async(target)
         return {
@@ -312,6 +364,7 @@ async def search_jobs(
     sort_by: Optional[str] = Query(None, description="Sort order: relevance, recent, or salary_desc"),
     collapse_duplicates: bool = Query(False, description="Collapse duplicate postings by dedup_group_id"),
     include_snippets: bool = Query(False, description="Include FTS5 match snippets when searching"),
+    include_undated: bool = Query(True, description="Include jobs with missing posted_date in freshness queries"),
     enrich: bool = Query(False, description="Lazily backfill missing descriptions for top results"),
     max_age_seconds: Optional[int] = Query(None, ge=60, description="Trigger background SWR refresh if DB is empty"),
     format: str = Query("json", pattern="^(json|rss)$", description="Response format: json or rss"),
@@ -379,12 +432,19 @@ async def search_jobs(
 
     if live:
         _require_api_key(x_api_key)
-        jobs = await scraper.search_companies_async(job_filter=flt, limit=limit)
+        sync_result = await scraper.sync_jobs_async(job_filter=flt, limit=limit, persist=True)
+        jobs = sync_result.all_matched_jobs
         if (sort_by or "").lower() == "salary_desc":
             jobs.sort(key=lambda j: (j.max_salary_inr or j.min_salary_inr or 0, j.posted_date or ""), reverse=True)
         else:
             jobs.sort(key=lambda j: j.posted_date or j.scraped_at or "", reverse=True)
-        return {"query": eff_query, "mode": "live", "count": len(jobs), "jobs": [j.to_dict() for j in jobs]}
+        return {
+            "query": eff_query,
+            "mode": "live",
+            "count": len(jobs),
+            "snapshot_status": sync_result.snapshot_status,
+            "jobs": [j.to_dict() for j in jobs],
+        }
 
     matching_ids = _matching_company_ids(flt)
     rows = await asyncio.to_thread(
@@ -397,6 +457,7 @@ async def search_jobs(
         matching_company_ids=matching_ids,
         collapse_duplicates=collapse_duplicates,
         include_snippets=include_snippets,
+        include_undated=include_undated,
     )
 
     if enrich and rows:
@@ -420,7 +481,7 @@ async def search_jobs(
             global _SYNC_ACTIVE
             if not _SYNC_ACTIVE:
                 _SYNC_ACTIVE = True
-                background_tasks.add_task(_run_guarded_sync, JobFilter(tier=flt.tier or 1, max_companies=20))
+                background_tasks.add_task(_run_guarded_sync, flt)
 
     if format == "rss":
         items_xml = "\n".join(
@@ -505,8 +566,10 @@ async def match_resume_to_jobs(
 @app.post("/watches")
 async def create_watch(
     payload: dict = Body(..., examples=[{"name": "Remote Python", "webhook_url": "https://discord.com/api/webhooks/...", "filter": {"keywords": ["Python"], "work_mode": "remote"}}]),
+    x_api_key: Optional[str] = Header(None),
 ):
     """Register a saved-search webhook alert evaluated on every sync."""
+    _require_api_key(x_api_key)
     webhook_url = str(payload.get("webhook_url") or "").strip()
     if not webhook_url:
         raise HTTPException(status_code=400, detail="'webhook_url' is required")
@@ -525,16 +588,24 @@ async def create_watch(
         JobFilter(**flt_dict)
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=f"Invalid 'filter': {exc}")
-    return await asyncio.to_thread(store.add_watch, name, flt_dict, webhook_url)
+    created = await asyncio.to_thread(store.add_watch, name, flt_dict, webhook_url)
+    if os.getenv("JOBSCRAP_EXPOSE_WEBHOOKS", "").lower() != "true":
+        created = {**created, "webhook_url": _mask_webhook_url(created["webhook_url"])}
+    return created
 
 
 @app.get("/watches")
-async def get_watches():
-    return {"watches": await asyncio.to_thread(store.list_watches)}
+async def get_watches(x_api_key: Optional[str] = Header(None)):
+    _require_api_key(x_api_key)
+    watches = await asyncio.to_thread(store.list_watches)
+    if os.getenv("JOBSCRAP_EXPOSE_WEBHOOKS", "").lower() != "true":
+        watches = [{**w, "webhook_url": _mask_webhook_url(w.get("webhook_url", ""))} for w in watches]
+    return {"watches": watches}
 
 
 @app.delete("/watches/{watch_id}")
-async def remove_watch(watch_id: str):
+async def remove_watch(watch_id: str, x_api_key: Optional[str] = Header(None)):
+    _require_api_key(x_api_key)
     if not await asyncio.to_thread(store.delete_watch, watch_id):
         raise HTTPException(status_code=404, detail="Watch not found")
     return {"deleted": watch_id}
@@ -557,7 +628,9 @@ async def search_jobs_natural_language(
     if live:
         _require_api_key(x_api_key)
         flt.max_companies = _parse_bounded_int(payload.get("max_companies"), "max_companies", 25, 1, 500)
-        jobs = [j.to_dict() for j in await scraper.search_companies_async(job_filter=flt, limit=limit)]
+        sync_result = await scraper.sync_jobs_async(job_filter=flt, limit=limit, persist=True)
+        jobs = [j.to_dict() for j in sync_result.all_matched_jobs]
+        snapshot_status = sync_result.snapshot_status
         mode = "live"
     else:
         matching_ids = _matching_company_ids(flt)
@@ -568,11 +641,14 @@ async def search_jobs_natural_language(
             limit=limit,
             matching_company_ids=matching_ids,
         )
+        snapshot_status = store.get_latest_scan()
+        snapshot_status = snapshot_status.get("status") if snapshot_status else "no_scan"
         mode = "synced_db"
 
     return {
         "prompt": prompt,
         "mode": mode,
+        "snapshot_status": snapshot_status,
         "parsed_filter": {
             "keywords": flt.keywords,
             "skills": flt.skills,
@@ -598,9 +674,17 @@ async def get_hiring_pulse(
     days: int = Query(7, ge=1, le=90),
     limit: int = Query(20, ge=1, le=100),
 ):
-    """Return company hiring velocity (newly opened vs closed roles)."""
-    pulse = await asyncio.to_thread(store.hiring_velocity, days=days, limit=limit)
-    return {"days": days, "count": len(pulse), "companies": pulse}
+    """Summarize the current scan only; previous job history is not retained."""
+    companies = await asyncio.to_thread(store.snapshot_companies, limit=limit)
+    latest = await asyncio.to_thread(store.get_latest_scan)
+    return {
+        "mode": "latest_scan_snapshot",
+        "days": days,
+        "count": len(companies),
+        "latest_scan": latest,
+        "companies": companies,
+        "note": "Historical job openings and closures are not retained.",
+    }
 
 
 @app.get("/export/jobs")
@@ -646,7 +730,7 @@ def trigger_sync(
     company: Optional[str] = None,
     x_api_key: Optional[str] = Header(None),
 ):
-    """Queue an incremental sync across matching companies with single-flight protection."""
+    """Queue a scan whose successful result replaces the local latest-scan snapshot."""
     global _SYNC_ACTIVE
     _require_api_key(x_api_key)
     with _SYNC_LOCK:
@@ -664,13 +748,16 @@ def trigger_sync(
         tier=tier,
     )
     background_tasks.add_task(_run_guarded_sync, flt)
-    return {"status": "queued", "message": "Incremental company job sync queued."}
+    return {"status": "queued", "message": "Company scan queued; a complete scan replaces the latest snapshot."}
 
 
 @app.get("/export")
-def export_companies(format: str = Query("json", pattern="^(json|csv)$")):
+def export_companies(
+    format: str = Query("json", pattern="^(json|csv)$"),
+    limit: int = Query(10000, ge=1, le=100000),
+):
     """Export cataloged companies as JSON or CSV."""
-    companies = [c.to_dict() for c in catalog.all()]
+    companies = [c.to_dict() for c in catalog.all()[:limit]]
     if format == "csv":
         output = io.StringIO()
         if companies:
