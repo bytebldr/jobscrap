@@ -47,6 +47,18 @@ SUPPORTED_ATS = {
     "dover",
     "darwinbox",
     "zohorecruit",
+    "personio",
+    "recruitee",
+    "breezy",
+    "teamtailor",
+    "paylocity",
+    "paycom",
+    "ukg",
+    "dayforce",
+    "icims",
+    "oraclecloud",
+    "taleo",
+    "successfactors",
 }
 
 URLS = {
@@ -116,6 +128,50 @@ def _build_urls(ats: str, slug: str) -> Tuple[str, Optional[str]]:
             f"https://ats.rippling.com/{slug}/jobs",
             f"https://ats.rippling.com/api/v1/board/{slug}/jobs",
         )
+    if ats == "personio":
+        return f"https://{slug}.jobs.personio.de", f"https://{slug}.jobs.personio.de/xml"
+    if ats == "recruitee":
+        return f"https://{slug}.recruitee.com", f"https://{slug}.recruitee.com/api/offers/"
+    if ats == "breezy":
+        return f"https://{slug}.breezy.hr", f"https://{slug}.breezy.hr/json"
+    if ats == "teamtailor":
+        host = slug if "." in slug else f"{slug}.teamtailor.com"
+        return f"https://{host}", f"https://{host}/jobs.rss"
+    if ats == "paylocity":
+        u = f"https://recruiting.paylocity.com/recruiting/jobs/All/{slug}"
+        return u, u
+    if ats == "paycom":
+        u = f"https://www.paycomonline.net/v4/ats/web.php/jobs?clientkey={slug}"
+        return u, u
+    if ats == "ukg":
+        parts = slug.split(":")
+        if len(parts) == 3:
+            host, code, bid = parts
+            return (
+                f"https://{host}/{code}/JobBoard/{bid}",
+                f"https://{host}/{code}/JobBoard/{bid}/JobBoardView/LoadSearchResults",
+            )
+        return f"https://recruiting.ultipro.com/{slug}", None
+    if ats == "dayforce":
+        u = f"https://jobs.dayforcehcm.com/en-US/{slug}/CANDIDATEPORTAL"
+        return u, u
+    if ats == "icims":
+        host = slug if "." in slug else f"{slug}.icims.com"
+        return f"https://{host}/jobs/search", f"https://{host}/jobs/search?ss=1&in_iframe=1"
+    if ats == "oraclecloud":
+        host = slug.lstrip("2F").split("/", 1)[0]
+        return (
+            f"https://{host}/hcmUI/CandidateExperience/en/sites/CX_1/requisitions",
+            f"https://{host}/hcmRestApi/resources/latest/recruitingCEJobRequisitions?onlyData=true&expand=requisitionList.secondaryLocations&finder=findReqs;siteNumber=CX_1,limit=25,offset=0",
+        )
+    if ats == "taleo":
+        host = slug if "." in slug else f"{slug}.taleo.net"
+        u = f"https://{host}/careersection/ex/jobsearch.ftl"
+        return u, u
+    if ats == "successfactors":
+        host = slug if "." in slug else f"careers.{slug}.com"
+        u = f"https://{host}/search/"
+        return u, u
     if ats == "workday":
         parts = slug.split("|")
         if len(parts) == 3:
@@ -247,6 +303,32 @@ def _make_domain(slug: str, ats: str, used_domains: Set[str]) -> str:
         cand = f"{_clean_id(slug)}.apply.workable.com"
     elif ats == "rippling":
         cand = f"{_clean_id(slug)}.ats.rippling.com"
+    elif ats == "personio":
+        cand = f"{_clean_id(slug)}.jobs.personio.de"
+    elif ats == "recruitee":
+        cand = f"{_clean_id(slug)}.recruitee.com"
+    elif ats == "breezy":
+        cand = f"{_clean_id(slug)}.breezy.hr"
+    elif ats == "teamtailor":
+        cand = _clean_id(slug.split(".")[0]) + ".teamtailor.com"
+    elif ats == "paylocity":
+        cand = f"{_clean_id(slug)[:32]}.recruiting.paylocity.com"
+    elif ats == "paycom":
+        cand = f"{_clean_id(slug)[:32]}.paycomonline.net"
+    elif ats == "ukg":
+        code = slug.split(":")[1] if ":" in slug else slug
+        cand = f"{_clean_id(code)[:32]}.ultipro.com"
+    elif ats == "dayforce":
+        cand = f"{_clean_id(slug)[:32]}.dayforcehcm.com"
+    elif ats == "icims":
+        cand = f"{_clean_id(slug.split('.')[0])}.icims.com"
+    elif ats == "oraclecloud":
+        host = slug.lstrip("2F").split("/", 1)[0]
+        cand = f"{_clean_id(host.split('.')[0])}.oraclecloud.com"
+    elif ats == "taleo":
+        cand = f"{_clean_id(slug.split('.')[0])}.taleo.net"
+    elif ats == "successfactors":
+        cand = f"{_clean_id(slug.split('.')[0])}.successfactors.com"
     else:
         cand = f"{_clean_id(slug)}.{ats}.com"
     if cand not in used_domains:

@@ -36,6 +36,18 @@ VALID_ATS_TYPES = {
     "dover",
     "darwinbox",
     "zohorecruit",
+    "personio",
+    "recruitee",
+    "breezy",
+    "teamtailor",
+    "paylocity",
+    "paycom",
+    "ukg",
+    "dayforce",
+    "icims",
+    "oraclecloud",
+    "taleo",
+    "successfactors",
     "custom",
 }
 

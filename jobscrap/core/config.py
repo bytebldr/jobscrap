@@ -22,6 +22,8 @@ class JobScrapConfig:
     ])
     enabled_engines: List[str] = field(default_factory=lambda: [
         "greenhouse", "lever", "ashby", "smartrecruiters", "workday",
-        "workable", "bamboohr", "rippling", "dover", "darwinbox", "zohorecruit", "custom",
+        "workable", "bamboohr", "rippling", "dover", "darwinbox", "zohorecruit",
+        "personio", "recruitee", "breezy", "teamtailor", "paylocity", "paycom",
+        "ukg", "dayforce", "icims", "oraclecloud", "taleo", "successfactors", "custom",
     ])
     rate_limit_per_second: float = 5.0

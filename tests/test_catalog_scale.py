@@ -83,6 +83,8 @@ class TestCatalogScale(unittest.TestCase):
         valid_ats_types = {
             "greenhouse", "lever", "ashby", "smartrecruiters", "workday", "custom",
             "workable", "bamboohr", "rippling", "dover", "darwinbox", "zohorecruit",
+            "personio", "recruitee", "breezy", "teamtailor", "paylocity", "paycom",
+            "ukg", "dayforce", "icims", "oraclecloud", "taleo", "successfactors",
         }
         failed_profiles = []
 

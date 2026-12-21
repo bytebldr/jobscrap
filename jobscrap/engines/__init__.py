@@ -14,6 +14,18 @@ from jobscrap.engines.rippling import RipplingEngine
 from jobscrap.engines.dover import DoverEngine
 from jobscrap.engines.darwinbox import DarwinboxEngine
 from jobscrap.engines.zohorecruit import ZohoRecruitEngine
+from jobscrap.engines.personio import PersonioEngine
+from jobscrap.engines.recruitee import RecruiteeEngine
+from jobscrap.engines.breezy import BreezyEngine
+from jobscrap.engines.teamtailor import TeamtailorEngine
+from jobscrap.engines.paylocity import PaylocityEngine
+from jobscrap.engines.paycom import PaycomEngine
+from jobscrap.engines.ukg import UkgEngine
+from jobscrap.engines.dayforce import DayforceEngine
+from jobscrap.engines.icims import IcimsEngine
+from jobscrap.engines.oraclecloud import OracleCloudEngine
+from jobscrap.engines.taleo import TaleoEngine
+from jobscrap.engines.successfactors import SuccessFactorsEngine
 
 ENGINES: Dict[str, Type[BaseCareerEngine]] = {
     "greenhouse": GreenhouseEngine,
@@ -29,6 +41,18 @@ ENGINES: Dict[str, Type[BaseCareerEngine]] = {
     "dover": DoverEngine,
     "darwinbox": DarwinboxEngine,
     "zohorecruit": ZohoRecruitEngine,
+    "personio": PersonioEngine,
+    "recruitee": RecruiteeEngine,
+    "breezy": BreezyEngine,
+    "teamtailor": TeamtailorEngine,
+    "paylocity": PaylocityEngine,
+    "paycom": PaycomEngine,
+    "ukg": UkgEngine,
+    "dayforce": DayforceEngine,
+    "icims": IcimsEngine,
+    "oraclecloud": OracleCloudEngine,
+    "taleo": TaleoEngine,
+    "successfactors": SuccessFactorsEngine,
 }
 
 def is_supported(engine_name: str) -> bool:
@@ -57,6 +81,18 @@ __all__ = [
     "DoverEngine",
     "DarwinboxEngine",
     "ZohoRecruitEngine",
+    "PersonioEngine",
+    "RecruiteeEngine",
+    "BreezyEngine",
+    "TeamtailorEngine",
+    "PaylocityEngine",
+    "PaycomEngine",
+    "UkgEngine",
+    "DayforceEngine",
+    "IcimsEngine",
+    "OracleCloudEngine",
+    "TaleoEngine",
+    "SuccessFactorsEngine",
     "ENGINES",
     "is_supported",
     "get_engine",

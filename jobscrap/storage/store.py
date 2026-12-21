@@ -36,6 +36,8 @@ DEFAULT_JOBS_DB = _resolve_default_db()
 VALID_ATS_SOURCES = (
     "greenhouse", "lever", "ashby", "smartrecruiters", "workday",
     "custom", "jsonld", "workable", "bamboohr", "rippling", "dover", "darwinbox", "zohorecruit",
+    "personio", "recruitee", "breezy", "teamtailor", "paylocity", "paycom",
+    "ukg", "dayforce", "icims", "oraclecloud", "taleo", "successfactors",
 )
 
 

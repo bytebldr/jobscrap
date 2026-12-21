@@ -1,6 +1,6 @@
 ---
 name: jobscrap
-description: Integrate, configure, and query JobScrap — an autonomous direct-to-company ATS job scraper with 38,997+ tiered employers, SQLite FTS5 search, role presets, Boolean/NL queries, resume matching, RSS feeds, and webhook watches. Use when the user pastes the JobScrap repository link or asks to add job scraping, job search filters, or direct career-portal listings to their app.
+description: Integrate, configure, and query JobScrap — an autonomous direct-to-company ATS job scraper with 74,466+ tiered employers across 24 engines, SQLite FTS5 search, role presets, Boolean/NL queries, resume matching, RSS feeds, and webhook watches. Use when the user pastes the JobScrap repository link or asks to add job scraping, job search filters, or direct career-portal listings to their app.
 ---
 
 # JobScrap Integration Skill
