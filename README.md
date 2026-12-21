@@ -49,7 +49,7 @@ Instead of scraping third-party job boards that introduce multi-day delays, expi
                                     |
                                     v
 +------------------------------------------------------------------------+
-|  3,817+ Split & Tiered Employers (`ats_companies.json` + `custom_      |
+|  38,997+ Split & Tiered Employers (`ats_companies.json` + `custom_     |
 |  portals.json` + `companies.db` FTS5)  -->  `jobs.db` (SQLite FTS5)    |
 +------------------------------------------------------------------------+
                                     |
@@ -70,7 +70,7 @@ Instead of scraping third-party job boards that introduce multi-day delays, expi
 ## Core Capabilities
 
 1. **Direct-to-Company Ingestion (12 Engines)**: Queries native JSON, GraphQL, and `schema.org/JobPosting` JSON-LD endpoints across Greenhouse, Ashby HQ, Lever, SmartRecruiters, Workday CX (`wd1`–`wd12`), Workable, BambooHR, Rippling, Dover, Darwinbox, Zoho Recruit, and custom career portals.
-2. **Split & Tiered Employer Directory (`3,817+` Companies)**: Organized into `ats_companies.json` and `custom_portals.json` (synced with SQLite FTS5 `companies.db`) across **Tier 1** (`637` global MNCs/unicorns), **Tier 2** (`1,392` growth/GCCs), and **Tier 3** (`1,788` startups/regional), plus `portal_type` (`ats` / `custom`) filtering.
+2. **Split & Tiered Employer Directory (`38,997+` Companies)**: Organized into `ats_companies.json` and `custom_portals.json` (synced with SQLite FTS5 `companies.db`) across **Tier 1** (global MNCs/unicorns), **Tier 2** (high-volume/growth/GCCs & Workday CX), and **Tier 3** (startups/regional), plus `portal_type` (`ats` / `custom`) filtering. Reproducible via `python scripts/import_open_ats.py`.
 3. **Sub-10ms FTS5 BM25 + Smart / Boolean Search**: Supports Boolean expressions (`backend (python OR go) -intern`), natural-language prompts (`smart=true` / `POST /search/nl`), synonym expansion (`k8s` ↔ `kubernetes`), location aliases (`banglore` → `Bengaluru`), `include_remote=true`, and FTS5 `snippet()` highlights.
 4. **Incremental Sync, `304` Caching & Lazy Enrichment**: Uses `company_sync_state` (`ETag`, `Last-Modified`, `payload_hash`, failure backoff), extracts `skills`, `min_yoe`/`max_yoe`, `visa_sponsored`, `country`, `work_mode`, and `summary`, and lazily backfills full descriptions via `GET /jobs/{job_id}/details` or `enrich=true`.
 5. **Ghost-Job Scoring, Resume Matching & Alerts**: Computes `hiring_likelihood_score` (`0–100`) and `ghost_risk` (`low`/`medium`/`high`), scores resumes via `POST /match`, and supports instant RSS feeds (`format=rss`) + saved-search webhook alerts (`POST /watches`).

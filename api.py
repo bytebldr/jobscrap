@@ -87,7 +87,9 @@ def _validate_webhook_url(url: str) -> None:
 def _matching_company_ids(flt: JobFilter) -> Optional[list]:
     if not (flt.industry or flt.parsed_tiers() or flt.exclude_companies or flt.portal_type):
         return None
-    return [c.id for c in catalog.all() if flt.matches_company(c)]
+    all_comps = catalog.all()
+    matched = [c.id for c in all_comps if flt.matches_company(c)]
+    return None if len(matched) == len(all_comps) else matched
 
 
 @app.get("/health")

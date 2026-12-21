@@ -459,9 +459,13 @@ class JobStore:
             if matching_company_ids is not None:
                 if not matching_company_ids:
                     return []
-                cid_ph = ",".join("?" for _ in matching_company_ids)
-                clauses.append(f"LOWER(COALESCE(j.company_id, '')) IN ({cid_ph})")
-                params.extend(cid.lower() for cid in matching_company_ids)
+                if len(matching_company_ids) > 500:
+                    clauses.append("LOWER(COALESCE(j.company_id, '')) IN (SELECT value FROM json_each(?))")
+                    params.append(json.dumps([cid.lower() for cid in matching_company_ids]))
+                else:
+                    cid_ph = ",".join("?" for _ in matching_company_ids)
+                    clauses.append(f"LOWER(COALESCE(j.company_id, '')) IN ({cid_ph})")
+                    params.extend(cid.lower() for cid in matching_company_ids)
 
             if job_filter.department:
                 depts = split_multi_values(job_filter.department)
