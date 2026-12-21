@@ -133,7 +133,14 @@ python -m unittest discover -s tests   # Full test suite (63 tests)
 python scripts/import_open_ats.py      # Re-import open ATS boards & rebuild companies.db
 ```
 
+## Use with JobFinder (Full Web App)
+
+Pair **JobScrap** with **[JobFinder](https://github.com/bytebldr/jobfinder)** — the official companion job-discovery web application built to run on top of this scraper backend. You can run both locally on your own machine or self-host them together as your own job platform:
+
+1. Start the **JobScrap** backend locally (`jobscrap serve --host 127.0.0.1 --port 8000` or `docker compose up --build`).
+2. Clone and connect **[github.com/bytebldr/jobfinder](https://github.com/bytebldr/jobfinder)** to `http://127.0.0.1:8000` to browse, filter, and apply directly to employer career portals with all 11 role categories, 39 sub-roles, tiers, experience, work mode, and freshness filters.
+
 ## Links & License
 
-- Companion UI: [JobFinder](https://github.com/bytebldr/jobfinder)
+- Web App & UI: [JobFinder](https://github.com/bytebldr/jobfinder)
 - Docs: [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) · [LICENSE](LICENSE) (MIT)
